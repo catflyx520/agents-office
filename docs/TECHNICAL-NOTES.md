@@ -2,6 +2,8 @@
 
 Details moved out of the [README](../README.md): modes, browser storage, sign-in, models, usage records and deployment checks.
 
+> **Historical.** These notes describe the website's former Live mode (browser sign-in, browser-owned credentials and the browser file bridge). Live mode has been removed: the website now plays the Demo only, and real AI work runs in the local version (`npm start`). See the [README](../README.md).
+
 ## Two modes
 
 | Mode | Behavior | AI usage |

@@ -14,6 +14,13 @@ const ROW_Y = [390, 640, 890]; // 每一排的「身体中心」y（用于走近
 
 const $ = (id) => document.getElementById(id);
 
+// 头像色在界面上换成相近的矿物颜料色（朱砂、石青、胭脂、石绿、藤黄、紫）。只改显示，不改存下来的头像色。
+const PIGMENT = {
+  '#ff8c42': '#b5362a', '#5fb0b7': '#3f6f8f', '#cf86ae': '#b0607a', '#8eaa66': '#5f8a5a', '#9ec1ff': '#4a6f9c',
+  '#ffb0c4': '#b0607a', '#d4b0ff': '#7a5c8f', '#7cc36b': '#5f8a5a', '#ffce6b': '#c9962e',
+};
+const pigment = (accent) => PIGMENT[String(accent || '#ffce6b').toLowerCase()] || accent;
+
 class Office {
   _refreshLanguage() {
     const prompt = $('og-f-prompt');
@@ -63,6 +70,8 @@ class Office {
     this.compactLog = [];        // 压缩谱系（服务器推送）
     this.usageSource = 'office'; // Office 用量明细
     this.usageRank = 'total';    // 排行依据：today | week | total
+    this.ink = null;             // 水墨 3D 场景（加载成功后才有；没有时用旧的 DOM 场景）
+    this.statusById = {};        // id -> [status, label]，场景晚于状态到达时用来补画
 
     this._bindUI();
     this._bindWS();
@@ -71,27 +80,65 @@ class Office {
     this._applyPlayerBadge();
     this._startLoop();
     this._startClock();
+    this._startInk();
     window.addEventListener('resize', () => this._positionSlots());
+  }
+
+  // ── 水墨 3D 场景 ──────────────────────────────────────────
+  // 场景模块加载成功就接管地图；浏览器没有 WebGL 或 three.js 加载失败时，旧的 DOM 场景照常工作。
+  async _startInk() {
+    const map = $('og-map'), consoleEl = $('og-console');
+    map.classList.add('ink');
+    try {
+      const { createInkScene } = await import('./ink3d.js');
+      this.ink = createInkScene($('og-ink'), {
+        start: [this.player.ix, this.player.iy],
+        pick: (id) => { this.activeId = id; this._renderHeader(); this._renderChat(); },
+        gateLine: () => this._doorLine(),
+      });
+    } catch (error) {
+      map.classList.remove('ink');
+      console.warn('[Office Scene] Ink scene unavailable; using the classic scene.', error);
+      return;
+    }
+    // 日志台盖住地图底部多少，场景和墙牌就让出多少（至少给场景留 160px）
+    const fit = () => {
+      const covered = consoleEl.offsetHeight ? map.getBoundingClientRect().bottom - consoleEl.getBoundingClientRect().top : 0;
+      map.style.setProperty('--og-console-height', Math.max(0, Math.min(covered, map.clientHeight - 160)) + 'px');
+    };
+    const watch = new ResizeObserver(fit);
+    watch.observe(consoleEl);
+    watch.observe(map);
+    this.nearId = null;
+    this._syncInkTeam();
+    for (const id in this.statusById) this._setStatus(id, ...this.statusById[id]);
+    this._applyPlayerBadge();
+    this._renderWindows(this._winFakeTime || new Date());
+  }
+
+  _syncInkTeam() {
+    if (this.ink) this.ink.setTeam(this.order.map((id) => ({ id, name: this._name(id), color: pigment(this.byId[id].accent) })));
   }
 
   // 墙上天气牌：WMO weather_code → emoji + 中文描述
   _onWeather(w) {
     if (!w) return;
     const c = w.code;
+    // 第一项是天气牌上的印章字（两种语言都用同一个字，旁边的描述会翻译）
     const [emoji, desc] =
-      c === 0 ? ['☀️', tr("晴")] :
-      c <= 2 ? ['🌤', tr("多云")] :
-      c === 3 ? ['☁️', tr("阴")] :
-      c <= 48 ? ['🌫', tr("雾")] :
-      c <= 57 ? ['🌦', tr("毛毛雨")] :
-      c <= 67 ? ['🌧', tr("雨")] :
-      c <= 77 ? ['🌨', tr("雪")] :
-      c <= 82 ? ['🌧', tr("阵雨")] :
-      c <= 86 ? ['🌨', tr("阵雪")] :
-      ['⛈', tr("雷雨")];
+      c === 0 ? ['晴', tr("晴")] :
+      c <= 2 ? ['云', tr("多云")] :
+      c === 3 ? ['阴', tr("阴")] :
+      c <= 48 ? ['雾', tr("雾")] :
+      c <= 57 ? ['雨', tr("毛毛雨")] :
+      c <= 67 ? ['雨', tr("雨")] :
+      c <= 77 ? ['雪', tr("雪")] :
+      c <= 82 ? ['雨', tr("阵雨")] :
+      c <= 86 ? ['雪', tr("阵雪")] :
+      ['雷', tr("雷雨")];
     this.weather = w;
     $('og-weather-emoji').textContent = emoji;
-    $('og-weather-city').textContent = (w.manual ? '📍' : '') + (w.city || tr("本地"));
+    $('og-weather-city').textContent = (w.manual ? '◎' : '') + (w.city || tr("本地"));
     $('og-weather-temp').textContent = `${w.temp}°C`;
     $('og-weather-desc').textContent = `${desc} · ${w.tempMin}~${w.tempMax}${tr("° · 湿度")}${w.humidity}%`;
     const board = $('og-board-weather');
@@ -134,10 +181,10 @@ class Office {
           const d = new Date();
           d.setHours(Number(m[1]), Number(m[2]));
           this._winFakeTime = d;
-          this._toast(`${tr("🕐 窗景已切到 ")}${v.trim()}${tr("（测试模式，点时钟留空恢复）")}`);
+          this._toast(`${tr("窗景已切到 ")}${v.trim()}${tr("（测试模式，点时钟留空恢复）")}`);
         } else {
           this._winFakeTime = null;
-          this._toast(tr("🕐 窗景已恢复真实时间"));
+          this._toast(tr("窗景已恢复真实时间"));
         }
         this._winForce = true;
       };
@@ -150,10 +197,11 @@ class Office {
     if (!win1) return;
     const hf = now.getHours() + now.getMinutes() / 60; // 小数小时
     const phase = (hf < 5 || hf >= 19.5) ? 'night' : hf < 7.5 ? 'dawn' : hf < 17 ? 'day' : 'dusk';
+    if (this.ink) this.ink.setPhase(phase); // 水墨场景：纸色和日/月跟着时段变
 
     const SCENES = {
-      dawn:  { sky: 'linear-gradient(#f7b98c,#ffe8cf)', body: '#ffb36b', cloud: '#fff', cloudOp: .85, city: 'brightness(.85)', stars: false, lights: false, moon: false },
-      day:   { sky: 'linear-gradient(#bfe6ff,#eaf7ff)', body: '#ffd36b', cloud: '#fff', cloudOp: .92, city: 'none',            stars: false, lights: false, moon: false },
+      dawn:  { sky: 'linear-gradient(#f7b98c,#ffe8cf)', body: '#ffb36b', cloud: '#fbf7ec', cloudOp: .85, city: 'brightness(.85)', stars: false, lights: false, moon: false },
+      day:   { sky: 'linear-gradient(#bfe6ff,#eaf7ff)', body: '#ffd36b', cloud: '#fbf7ec', cloudOp: .92, city: 'none',            stars: false, lights: false, moon: false },
       dusk:  { sky: 'linear-gradient(#f78a5e,#ffd9a0)', body: '#ff8c5a', cloud: '#ffe3c8', cloudOp: .8, city: 'brightness(.7) saturate(.8)', stars: false, lights: true, moon: false },
       night: { sky: 'linear-gradient(#2b3a5e,#48598a)', body: '#fff2c9', cloud: null, cloudOp: 0, city: 'brightness(.45) saturate(.5)', stars: true, lights: true, moon: true },
     };
@@ -194,7 +242,7 @@ class Office {
     $('og-win2-city').style.filter = sc.city;
     $('og-win2-lights').style.display = sc.lights ? 'block' : 'none';
 
-    const label = { dawn: tr("🌅 清晨"), day: tr("☀️ 白天"), dusk: tr("🌇 黄昏"), night: tr("🌙 夜晚") }[phase];
+    const label = { dawn: tr("清晨"), day: tr("白天"), dusk: tr("黄昏"), night: tr("夜晚") }[phase];
     win1.title = `${label} · ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
     if (win2) win2.title = win1.title;
   }
@@ -287,18 +335,18 @@ class Office {
     });
     this.ws.addEventListener('switch_provider_result', (e) => {
       if (e.detail.success) {
-        this._toast(`${this.hosted ? (getLanguage() === 'zh' ? '✅ 新成员默认服务商：' : '✅ Default provider for new teammates: ') : tr("✅ 已成功切换首选引擎为: ")}${e.detail.provider === 'codex' ? 'GPT / Codex' : 'Claude'}`);
+        this._toast(`${this.hosted ? (getLanguage() === 'zh' ? '✓ 新成员默认服务商：' : '✓ Default provider for new teammates: ') : tr("✓ 已成功切换首选引擎为: ")}${e.detail.provider === 'codex' ? 'GPT / Codex' : 'Claude'}`);
         this.ws.send({ type: 'get_auth_status' });
       } else {
-        this._toast(tr("❌ 切换失败: ") + e.detail.error);
+        this._toast(tr("✕ 切换失败: ") + e.detail.error);
       }
     });
     this.ws.addEventListener('logout_result', (e) => {
       if (e.detail.success) {
-        this._toast(`${tr("✅ 已成功登出 ")}${e.detail.provider === 'codex' ? 'Codex' : 'Claude'}`);
+        this._toast(`${tr("✓ 已成功登出 ")}${e.detail.provider === 'codex' ? 'Codex' : 'Claude'}`);
         this.ws.send({ type: 'get_auth_status' });
       } else {
-        this._toast(tr("❌ 登出失败: ") + e.detail.error);
+        this._toast(tr("✕ 登出失败: ") + e.detail.error);
       }
     });
     this.ws.addEventListener('login_stdout', (e) => {
@@ -308,7 +356,7 @@ class Office {
     });
     this.ws.addEventListener('login_url', (e) => {
       if (!this.loginInProgress) return;
-      $('og-login-status').textContent = tr("👉 请点击下方链接，在新标签页中授权：");
+      $('og-login-status').textContent = tr("→ 请点击下方链接，在新标签页中授权：");
       $('og-login-oauth-url').href = e.detail.url;
       $('og-login-link-box').style.display = 'block';
       $('og-login-code-box').style.display = 'flex';
@@ -324,14 +372,14 @@ class Office {
 `;
       consoleEl.scrollTop = consoleEl.scrollHeight;
       $('og-login-status').textContent = e.detail.code === 0
-        ? tr("✅ 登录成功，无需再提交验证码。点击「返回」即可继续使用。")
-        : tr("❌ 登录流程未完成，请返回后重新连接 / 授权。");
+        ? tr("✓ 登录成功，无需再提交验证码。点击「返回」即可继续使用。")
+        : tr("✕ 登录流程未完成，请返回后重新连接 / 授权。");
       this.ws.send({ type: 'get_auth_status' });
     });
     this.ws.addEventListener('login_code_result', (e) => {
       const status = e.detail.status;
       if (status === 'submitted') {
-        if (this.loginInProgress) $('og-login-status').textContent = tr("⏳ 验证码已提交，等待授权结果…");
+        if (this.loginInProgress) $('og-login-status').textContent = tr("验证码已提交，等待授权结果…");
         return;
       }
       if (status === 'invalid') {
@@ -346,7 +394,7 @@ class Office {
       $('og-login-link-box').style.display = 'none';
       $('og-login-submit-code').disabled = true;
       $('og-login-status').textContent = status === 'completed'
-        ? tr("✅ 登录成功，无需再提交验证码。点击「返回」即可继续使用。")
+        ? tr("✓ 登录成功，无需再提交验证码。点击「返回」即可继续使用。")
         : tr("登录流程已结束，请返回后重新连接 / 授权。");
       this.ws.send({ type: 'get_auth_status' });
     });
@@ -356,9 +404,9 @@ class Office {
     const el = $(`og-status-${provider}`);
     const button = $(`og-btn-login-${provider}`);
     if (!el || !button) return;
-    el.textContent = state === 'invalid' ? tr("🔴 授权失效，请重新授权")
-      : state === 'signed_in' ? tr("🟢 已登录（本机账号）")
-      : tr("⚪ 未授权，请连接账号");
+    el.textContent = state === 'invalid' ? tr("✕ 授权失效，请重新授权")
+      : state === 'signed_in' ? tr("● 已登录（本机账号）")
+      : tr("○ 未授权，请连接账号");
     el.title = state === 'signed_in' ? tr("CLI 已确认本机登录状态；请求若返回认证错误，将提示重新授权。") : '';
     button.textContent = state === 'invalid' ? tr("重新授权") : state === 'signed_in' ? tr("重新登录") : tr("连接 / 授权");
     // 没有凭证时没有可登出的东西，隐藏「登出」
@@ -405,6 +453,7 @@ class Office {
       this.slots[id] = { el: wrap, bub, ringwrap, ringfg, anchor: [0, 0] };
     });
     this._positionSlots();
+    this._syncInkTeam();
   }
 
   // 根据地图宽度把角色铺成网格（每行 PER_ROW 个，横向均匀分布）
@@ -481,13 +530,18 @@ class Office {
   _onAgentBubble(d) { this._setStatus(d.agentId, 'working', (d.text || '').slice(0, 14)); }
 
   _onAgentMove(d) {
-    if (d.agentId === 'pm' && d.toAgentId && d.toAgentId !== 'pm') this._flyCard('pm', d.toAgentId, this._name(d.toAgentId));
+    if (d.agentId !== 'pm' || !d.toAgentId || d.toAgentId === 'pm') return;
+    // 水墨场景里 PM 亲自走到同事桌前交代；旧场景飞一张任务卡
+    if (this.ink) this.ink.delegate('pm', d.toAgentId, tr("交给 ") + this._name(d.toAgentId));
+    else this._flyCard('pm', d.toAgentId, this._name(d.toAgentId));
   }
 
   _name(id) { return (this.byId[id] && this.byId[id].name) || id; }
 
   // ── 桌位状态：气泡 + 进度环 ───────────────────────────────
   _setStatus(agentId, status, label) {
+    this.statusById[agentId] = [status, label];
+    if (this.ink) this.ink.setStatus(agentId, status, status === 'working' ? (label || tr("工作中…")) : status === 'done' ? tr("完成 ✓") : '');
     const slot = this.slots[agentId];
     if (!slot) return;
     const { bub, ringwrap } = slot;
@@ -506,8 +560,8 @@ class Office {
     if (!layer || !to) return;
     const f = from || [to[0], 120];
     const c = document.createElement('div');
-    c.textContent = '📋 ' + label;
-    c.style.cssText = `position:absolute; left:${f[0]}px; top:${f[1]}px; transform:translate(-50%,-50%) scale(.5); background:#fff; border:2.5px solid #5a4636; border-radius:10px; padding:4px 9px; font-size:11px; font-weight:600; color:#5a4636; box-shadow:2px 3px 0 #5a4636; transition:all .7s cubic-bezier(.5,-0.2,.35,1.25); z-index:50; white-space:nowrap;`;
+    c.textContent = label;
+    c.style.cssText = `position:absolute; left:${f[0]}px; top:${f[1]}px; transform:translate(-50%,-50%) scale(.5); background:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; padding:4px 9px; font-size:11px; font-weight:600; color:#2b2826; transition:all .7s cubic-bezier(.5,-0.2,.35,1.25); z-index:50; white-space:nowrap;`;
     layer.appendChild(c);
     requestAnimationFrame(() => { c.style.left = to[0] + 'px'; c.style.top = to[1] + 'px'; c.style.transform = 'translate(-50%,-50%) scale(1)'; });
     setTimeout(() => { c.style.opacity = '0'; c.style.transform = 'translate(-50%,-50%) scale(.4)'; }, 780);
@@ -521,7 +575,7 @@ class Office {
     $('og-active-role').textContent = a ? (a.role || '') : tr("走近并按 E 开始对话");
     const av = $('og-active-avatar');
     av.textContent = a ? this._initials(a) : '··';
-    av.style.background = (a && a.accent) || '#ffce6b';
+    av.style.background = pigment(a && a.accent);
     $('og-input').placeholder = a ? `${tr("和 ")}${a.name}${tr(" 说点什么… (Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 全新会话)")}` : tr("和同事说点什么… (Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 全新会话)");
 
     const sessEl = $('og-active-session');
@@ -531,7 +585,7 @@ class Office {
         const su = this._sessionUsage(a.id, a.sessionId);
         const todayTxt = su && su.today.billable ? `${tr(" · 今日 ")}${this._fmtTok(su.today.billable)}` : '';
         const ce = this._compactEntryFor(a.id, a.sessionId);
-        const genTxt = ce ? ` ♻️${ce.gen}` : ''; // 该会话由压缩而来 → 标记第几代
+        const genTxt = ce ? ` ↻${ce.gen}` : ''; // 该会话由压缩而来 → 标记第几代
         sessEl.textContent = `Session: ${a.sessionId.slice(0, 8)}${genTxt}${todayTxt}`;
         sessEl.onmouseenter = () => this._showSessionTip(sessEl, a);
         sessEl.onmouseleave = () => this._hideSessionTip();
@@ -540,7 +594,7 @@ class Office {
         this._hideSessionTip();
       }
     }
-    // 🗜️ 压缩按钮：有会话才显示
+    // 压缩按钮：有会话才显示
     const cbtn = $('og-compact-btn');
     if (cbtn) cbtn.style.display = (a && a.sessionId) ? 'block' : 'none';
     this._renderCompactProgress(a);
@@ -567,13 +621,12 @@ class Office {
     box.style.display = 'flex';
     const fill = $('og-compact-progress-fill');
     fill.style.width = Math.max(3, pct) + '%';
-    fill.style.background = pct >= 90 ? '#d9534f' : pct >= 60 ? '#ff8c42' : '#7bc47f';
+    fill.style.background = pct >= 90 ? '#b5362a' : pct >= 60 ? '#b5362a' : '#5f8f6a';
     $('og-compact-progress-label').textContent = `${this._fmtTok(cur)} / ${this.autoCompactK}k`;
     box.title = `${tr("当前会话累计计费 ")}${this._fmtTok(cur)}${tr("，达到 ")}${this.autoCompactK}${tr("k 时自动压缩（")}${pct.toFixed(0)}%）`;
   }
 
   _compactActive() {
-    if (this.browserCompact) { void this.browserCompact.start(this.activeId); return; }
     const a = this.byId[this.activeId];
     if (!a || !a.sessionId) { this._toast(tr("该同事还没有会话，无需压缩")); return; }
     if (this.pending[a.id]) { this._toast(`${a.name}${tr(" 正在工作中，等他忙完再压缩")}`); return; }
@@ -586,12 +639,12 @@ class Office {
     const id = d.agentId;
     const name = this._name(id);
     const push = (text) => { this._hist(id).push({ role: 'assistant', text, contextControl: 'compact', ts: Date.now(), sessionId: null }); };
-    if (d.stage === 'summarizing') push(d.auto ? tr("🗜️ 会话累计用量超过阈值，自动压缩中…（正在总结旧会话）") : tr("🗜️ 压缩中…（正在总结旧会话）"));
-    else if (d.stage === 'seeding') push(tr("🗜️ 摘要完成，正在载入全新会话…"));
+    if (d.stage === 'summarizing') push(d.auto ? tr("会话累计用量超过阈值，自动压缩中…（正在总结旧会话）") : tr("压缩中…（正在总结旧会话）"));
+    else if (d.stage === 'seeding') push(tr("摘要完成，正在载入全新会话…"));
     else if (d.stage === 'done') {
       if (this.byId[id]) this.byId[id].sessionId = d.newSessionId;
-      push(`${tr("🗜️ 压缩完成！新会话 ")}${d.newSessionId ? d.newSessionId.slice(0, 8) : '—'}${tr("，记忆已载入。\n\n📋 摘要：\n")}${d.summary || '（无）'}`);
-    } else if (d.stage === 'error') push(`${tr("🗜️ 压缩失败：")}${d.message}`);
+      push(`${tr("压缩完成！新会话 ")}${d.newSessionId ? d.newSessionId.slice(0, 8) : '—'}${tr("，记忆已载入。\n\n摘要：\n")}${d.summary || '（无）'}`);
+    } else if (d.stage === 'error') push(`${tr("压缩失败：")}${d.message}`);
     this._saveHistories();
     if (this.activeId === id) { this._renderChat(); this._renderHeader(); }
   }
@@ -619,9 +672,9 @@ class Office {
     const su = this._sessionUsage(a.id, a.sessionId);
     const tip = document.createElement('div');
     tip.id = 'og-session-tip';
-    tip.style.cssText = 'position:fixed; z-index:99999; background:#fffce8; border:2.5px solid #5a4636; border-radius:12px; padding:12px 15px; box-shadow:3px 3px 0 #5a4636; font-family:Fredoka,sans-serif; max-width:360px; font-size:13px; color:#5a4636; line-height:1.6;';
-    const row = (k, v) => `<div style="display:flex; justify-content:space-between; gap:16px;"><span style="color:#a8825c; font-weight:600;">${k}</span><span style="font-weight:600; text-align:right;">${v}</span></div>`;
-    let html = `<div style="font-weight:700; margin-bottom:7px; word-break:break-all; font-size:12px;">📎 ${a.sessionId}</div>`;
+    tip.style.cssText = 'position:fixed; z-index:99999; background:#fffce8; border:1.5px solid #2b2826; border-radius:2px; padding:12px 15px; font-family:"Noto Serif SC",serif; max-width:360px; font-size:13px; color:#2b2826; line-height:1.6;';
+    const row = (k, v) => `<div style="display:flex; justify-content:space-between; gap:16px;"><span style="color:#6f6a62; font-weight:600;">${k}</span><span style="font-weight:600; text-align:right;">${v}</span></div>`;
+    let html = `<div style="font-weight:700; margin-bottom:7px; word-break:break-all; font-size:12px;">${a.sessionId}</div>`;
     if (su) {
       const t = su.total;
       const fmtDT = (ts) => { const d = new Date(ts); const p = n => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
@@ -632,13 +685,13 @@ class Office {
       html += row(tr("累计计费"), this._fmtTok(t.billable));
       html += this._tierHtml(t);
     } else {
-      html += tr("<div style=\"color:#a8825c;\">该会话暂无用量数据（统计约 2 分钟刷新一次）</div>");
+      html += tr("<div style=\"color:#6f6a62;\">该会话暂无用量数据（统计约 2 分钟刷新一次）</div>");
     }
     const ce = this._compactEntryFor(a.id, a.sessionId);
     if (ce) {
       const p = n => String(n).padStart(2, '0');
       const d = new Date(ce.ts);
-      html += `${tr("<div style=\"margin-top:7px; padding-top:7px; border-top:2px dashed #f0d9b8; color:#2e7d32; font-weight:600;\">♻️ 由压缩而来（第 ")}${ce.gen}${tr(" 代）<br>\n        <span style=\"color:#a8825c; font-weight:600;\">")}${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}${tr(" · 前代会话累计 ")}${ce.billableBefore != null ? this._fmtTok(ce.billableBefore) : '?'}${tr(" → 摘要 ")}${ce.summary ? ce.summary.length : 0}${tr(" 字</span></div>")}`;
+      html += `${tr("<div style=\"margin-top:7px; padding-top:7px; border-top:1px dashed #cfc4ad; color:#2e7d32; font-weight:600;\">↻ 由压缩而来（第 ")}${ce.gen}${tr(" 代）<br>\n        <span style=\"color:#6f6a62; font-weight:600;\">")}${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}${tr(" · 前代会话累计 ")}${ce.billableBefore != null ? this._fmtTok(ce.billableBefore) : '?'}${tr(" → 摘要 ")}${ce.summary ? ce.summary.length : 0}${tr(" 字</span></div>")}`;
     }
     tip.innerHTML = html;
     document.body.appendChild(tip);
@@ -657,7 +710,7 @@ class Office {
   _renderCompactLog() {
     const list = $('og-compact-log-list');
     const log = [...this.compactLog].reverse(); // 最新在前
-    if (!log.length) { list.textContent = getLanguage() === 'zh' ? '还没有压缩记录。聊天框顶部的 🗜️ 按钮可手动压缩，摘要和记录保存在浏览器 localStorage。' : 'No compact history yet. Use 🗜️ above the chat; summaries and records are saved in browser localStorage.'; return; }
+    if (!log.length) { list.textContent = getLanguage() === 'zh' ? '还没有压缩记录。聊天框顶部的 按钮可手动压缩，摘要和记录保存在浏览器 localStorage。' : 'No compact history yet. Use above the chat; summaries and records are saved in browser localStorage.'; return; }
     const escape = value => { const node = document.createElement('span'); node.textContent = String(value ?? ''); return node.innerHTML; };
     const p = n => String(n).padStart(2, '0');
     list.innerHTML = log.map(e => {
@@ -665,14 +718,14 @@ class Office {
       const when = `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
       const name = escape(this._name(e.agentId));
       const before = e.billableBefore != null ? this._fmtTok(e.billableBefore) : '?';
-      return `<div style="margin-bottom:12px; background:#fff; border:2.5px solid #5a4636; border-radius:12px; box-shadow:2px 2px 0 #5a4636; overflow:hidden;">
+      return `<div style="margin-bottom:12px; background:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; overflow:hidden;">
         <div style="display:flex; align-items:center; gap:10px; padding:10px 14px; flex-wrap:wrap;">
-          <span style="font-size:14px; font-weight:700; color:#5a4636;">${name}</span>
-          <span style="font-size:12px; font-weight:600; color:#fff; background:${e.auto ? '#d9694a' : '#5fb0b7'}; border:1.5px solid #5a4636; border-radius:6px; padding:1px 7px;">${e.auto ? '自动' : '手动'}${tr("</span>\n          <span style=\"font-size:12.5px; color:#a8825c; font-weight:600;\">♻️ 第 ")}${e.gen}${tr(" 代</span>\n          <span style=\"font-size:12.5px; color:#a8825c;\">压缩前累计 <b style=\"color:#d9694a;\">")}${before}</b></span>
+          <span style="font-size:14px; font-weight:700; color:#2b2826;">${name}</span>
+          <span style="font-size:12px; font-weight:600; color:#fbf7ec; background:${e.auto ? '#b5362a' : '#3f6f8f'}; border:1.5px solid #2b2826; border-radius:2px; padding:1px 7px;">${e.auto ? '自动' : '手动'}${tr("</span>\n          <span style=\"font-size:12.5px; color:#6f6a62; font-weight:600;\">↻ 第 ")}${e.gen}${tr(" 代</span>\n          <span style=\"font-size:12.5px; color:#6f6a62;\">压缩前累计 <b style=\"color:#b5362a;\">")}${before}</b></span>
           <span style="flex:1;"></span>
-          <span style="font-size:12px; color:#bfa07a;">${when}</span>
+          <span style="font-size:12px; color:#8a8478;">${when}</span>
         </div>
-        <div style="padding:0 14px 4px; font-size:11.5px; color:#bfa07a;">${escape((e.oldSid || '?').slice(0, 8))} → ${escape((e.newSid || '?').slice(0, 8))}${tr("</div>\n        <details style=\"border-top:2px dashed #f0d9b8;\">\n          <summary style=\"cursor:pointer; padding:8px 14px; font-size:12.5px; font-weight:600; color:#5fb0b7;\">📋 查看摘要（")}${e.summary ? e.summary.length : 0}${tr(" 字）</summary>\n          <div style=\"padding:4px 14px 12px; font-size:12.5px; color:#5a4636; line-height:1.65; white-space:pre-wrap;\">")}${escape(e.summary || '（无）')}</div>
+        <div style="padding:0 14px 4px; font-size:11.5px; color:#8a8478;">${escape((e.oldSid || '?').slice(0, 8))} → ${escape((e.newSid || '?').slice(0, 8))}${tr("</div>\n        <details style=\"border-top:1px dashed #cfc4ad;\">\n          <summary style=\"cursor:pointer; padding:8px 14px; font-size:12.5px; font-weight:600; color:#3f6f8f;\">查看摘要（")}${e.summary ? e.summary.length : 0}${tr(" 字）</summary>\n          <div style=\"padding:4px 14px 12px; font-size:12.5px; color:#2b2826; line-height:1.65; white-space:pre-wrap;\">")}${escape(e.summary || '（无）')}</div>
         </details>
       </div>`;
     }).join('');
@@ -717,8 +770,8 @@ class Office {
   _renderChat() {
     const box = $('og-chatscroll');
     box.innerHTML = '';
-    const userB = 'white-space:pre-wrap; word-break:break-word; overflow-wrap:break-word; max-width:100%; background:#ff8c42; color:#fff; border:2.5px solid #5a4636; border-radius:16px 16px 5px 16px; padding:10px 13px; font-size:13.5px; line-height:1.5; box-shadow:2px 3px 0 #5a4636;';
-    const botB = 'white-space:pre-wrap; word-break:break-word; overflow-wrap:break-word; max-width:100%; background:#fff; color:#5a4636; border:2.5px solid #5a4636; border-radius:16px 16px 16px 5px; padding:10px 13px; font-size:13.5px; line-height:1.5; box-shadow:2px 3px 0 #5a4636;';
+    const userB = 'white-space:pre-wrap; word-break:break-word; overflow-wrap:break-word; max-width:100%; background:#2b2826; color:#f6f0e2; border:1.5px solid #2b2826; border-radius:2px; padding:10px 13px; font-size:13.5px; line-height:1.5;';
+    const botB = 'white-space:pre-wrap; word-break:break-word; overflow-wrap:break-word; max-width:100%; background:#fbf7ec; color:#2b2826; border:1.5px solid #2b2826; border-radius:2px; padding:10px 13px; font-size:13.5px; line-height:1.5;';
     const hist = this._hist(this.activeId);
     const streaming = this.streamMsg[this.activeId];
 
@@ -781,7 +834,7 @@ class Office {
         fb.style.cssText = `display:flex; flex-wrap:wrap; gap:5px; margin-top:5px; justify-content:${isUser ? 'flex-end' : 'flex-start'};`;
         m.files.forEach(fn => {
           const chip = document.createElement('span');
-          chip.style.cssText = 'display:inline-flex; align-items:center; gap:5px; background:#fde7c8; border:2px solid #5a4636; border-radius:9px; padding:3px 8px; font-size:10.5px; font-weight:600; color:#b9791a;';
+          chip.style.cssText = 'display:inline-flex; align-items:center; gap:5px; background:#e9dfc9; border:1.5px solid #2b2826; border-radius:2px; padding:3px 8px; font-size:10.5px; font-weight:600; color:#b9791a;';
           chip.textContent = '▤ ' + fn;
           fb.appendChild(chip);
         });
@@ -798,11 +851,11 @@ class Office {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex; gap:8px; margin-top:9px;';
         const ok = document.createElement('div');
-        ok.style.cssText = 'cursor:pointer; background:#ff8c42; color:#fff; border:2.5px solid #5a4636; border-radius:11px; padding:7px 14px; font-size:12px; font-weight:600; box-shadow:2px 2px 0 #5a4636;';
+        ok.style.cssText = 'cursor:pointer; background:#b5362a; color:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; padding:7px 14px; font-size:12px; font-weight:600;';
         ok.textContent = tr("确认执行");
         ok.onclick = () => this._confirmPlan(m);
         const no = document.createElement('div');
-        no.style.cssText = 'cursor:pointer; background:#fff; color:#a8825c; border:2.5px solid #5a4636; border-radius:11px; padding:7px 14px; font-size:12px; font-weight:600;';
+        no.style.cssText = 'cursor:pointer; background:#fbf7ec; color:#6f6a62; border:1.5px solid #2b2826; border-radius:2px; padding:7px 14px; font-size:12px; font-weight:600;';
         no.textContent = tr("取消");
         no.onclick = () => this._cancelPlan(m);
         row.append(ok, no);
@@ -817,7 +870,7 @@ class Office {
       wrap.style.cssText = 'align-self:flex-start;';
       const b = document.createElement('div');
       b.style.cssText = botB + ' opacity:.8;';
-      b.textContent = tr("⏳ 处理中…");
+      b.textContent = tr("处理中…");
       wrap.appendChild(b);
       box.appendChild(wrap);
     }
@@ -864,7 +917,7 @@ class Office {
     this.pending[a.id] = true;
     this._saveHistories();
     this._renderChat();
-    if (fresh) this._toast(tr("🆕 本条使用全新会话（不带之前的记忆）"));
+    if (fresh) this._toast(tr("本条使用全新会话（不带之前的记忆）"));
 
     this.ws.send({ type: 'chat', agentId: a.id, message: text, attachments: files, fresh, language: getLanguage() });
   }
@@ -882,21 +935,21 @@ class Office {
     this._renderChat();
   }
 
-  // 「添加文件」：文件只写进当前同事在本机授权的 Project Folder，不经过服务器
-  async _pickUploads() {
-    if (!this.browserFolders) { this._toast(tr('当前版本不支持添加文件。')); return; }
-    if (await this.browserFolders.canSave(this.activeId)) $('og-file').click();
-  }
+  // 上传：本地服务把文件存到 ~/.virtual-office/uploads，发消息时把路径交给 agent 用 Read 查看
+  _pickUploads() { $('og-file').click(); }
 
   async _uploadFiles(fileList) {
-    const files = [...(fileList || [])];
-    if (!files.length || !this.browserFolders) return;
-    const saved = await this.browserFolders.saveFiles(this.activeId, files);
-    if (!saved.length) return;
-    const input = $('og-input');
-    const note = (getLanguage() === 'zh' ? '（已存入项目文件夹：' : '(Saved to the project folder: ') + saved.join(', ') + (getLanguage() === 'zh' ? '）' : ')');
-    input.value = input.value ? `${input.value}\n${note}` : note;
-    this._autoGrow();
+    for (const file of fileList) {
+      try {
+        const res = await fetch(`upload?name=${encodeURIComponent(file.name)}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        this.attachments.push({ name: data.name, path: data.path });
+        this._renderPending();
+      } catch (err) { this._toast(tr("上传失败: ") + err.message); }
+    }
   }
 
   _renderPending() {
@@ -905,7 +958,7 @@ class Office {
     box.style.display = this.attachments.length ? 'flex' : 'none';
     this.attachments.forEach((a, i) => {
       const chip = document.createElement('span');
-      chip.style.cssText = 'cursor:pointer; display:inline-flex; align-items:center; gap:6px; background:#fde7c8; border:2px solid #5a4636; border-radius:9px; padding:4px 9px; font-size:11px; font-weight:600; color:#b9791a;';
+      chip.style.cssText = 'cursor:pointer; display:inline-flex; align-items:center; gap:6px; background:#e9dfc9; border:1.5px solid #2b2826; border-radius:2px; padding:4px 9px; font-size:11px; font-weight:600; color:#b9791a;';
       chip.textContent = `▤ ${a.name} ✕`;
       chip.onclick = () => { this.attachments.splice(i, 1); this._renderPending(); };
       box.appendChild(chip);
@@ -915,8 +968,8 @@ class Office {
   // ── 模式切换 ──────────────────────────────────────────────
   _setMode(m) { this.mode = m; this._applyModeUI(); this.ws.send({ type: 'set_mode', mode: m }); }
   _applyModeUI() {
-    const active = 'padding:6px 13px; border-radius:9px; background:#ff8c42; color:#fff; font-size:13px; font-weight:600; cursor:pointer;';
-    const idle = 'padding:6px 13px; border-radius:9px; color:#a8825c; font-size:13px; font-weight:500; cursor:pointer;';
+    const active = 'padding:6px 13px; border-radius:2px; background:#b5362a; color:#fbf7ec; font-size:13px; font-weight:600; cursor:pointer;';
+    const idle = 'padding:6px 13px; border-radius:2px; color:#6f6a62; font-size:13px; font-weight:500; cursor:pointer;';
     $('og-mode-auto').style.cssText = this.mode === 'auto' ? active : idle;
     $('og-mode-confirm').style.cssText = this.mode === 'confirm' ? active : idle;
   }
@@ -929,7 +982,8 @@ class Office {
     const badge = $('og-player-badge');
     if (!badge) return;
     badge.textContent = this.player.name || 'YOU';
-    badge.style.background = this.player.accent || '#ff8c42';
+    badge.style.background = pigment(this.player.accent || '#ff8c42');
+    if (this.ink) this.ink.setPlayer(this.player.name || 'YOU', pigment(this.player.accent || '#ff8c42'));
   }
 
   _renderTeam() {
@@ -939,16 +993,16 @@ class Office {
     // 第一行：我自己（可编辑名字/颜色，不可删除）
     {
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex; align-items:center; gap:12px; background:#fff8e0; border:2.5px solid #5a4636; border-radius:13px; padding:10px 12px; box-shadow:2px 2px 0 #5a4636;';
+      row.style.cssText = 'display:flex; align-items:center; gap:12px; background:#f6f0e2; border:1.5px solid #2b2826; border-radius:2px; padding:10px 12px;';
       const av = document.createElement('div');
-      av.style.cssText = `width:36px; height:36px; border-radius:50%; border:2.5px solid #5a4636; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; color:#fff; flex:none; background:${this.player.accent || '#ff8c42'};`;
+      av.style.cssText = `width:36px; height:36px; border-radius:50%; border:1.5px solid #2b2826; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; color:#f6f0e2; flex:none; background:${pigment(this.player.accent || '#ff8c42')};`;
       av.textContent = (this.player.name || 'YOU').slice(0, 2).toUpperCase();
       const info = document.createElement('div');
       info.style.cssText = 'flex:1; min-width:0;';
-      info.innerHTML = tr("<div style=\"font-size:14px; font-weight:700; color:#5a4636;\"></div><div style=\"font-size:11px; color:#a8825c;\">👤 我自己 · 办公室永远的牛马，不可删除</div>");
+      info.innerHTML = tr("<div style=\"font-size:14px; font-weight:700; color:#2b2826;\"></div><div style=\"font-size:11px; color:#6f6a62;\">我自己 · 办公室永远的牛马，不可删除</div>");
       info.children[0].textContent = this.player.name || 'YOU';
       const edit = document.createElement('div');
-      edit.style.cssText = 'cursor:pointer; background:#fff; border:2px solid #5a4636; border-radius:9px; padding:5px 10px; font-size:11.5px; font-weight:600; color:#5a4636;';
+      edit.style.cssText = 'cursor:pointer; background:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; padding:5px 10px; font-size:11.5px; font-weight:600; color:#2b2826;';
       edit.textContent = tr("编辑");
       edit.onclick = () => this._openEdit('__self');
       row.append(av, info, edit);
@@ -957,23 +1011,23 @@ class Office {
 
     this.agents.forEach(a => {
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex; align-items:center; gap:12px; background:#fff; border:2.5px solid #5a4636; border-radius:13px; padding:10px 12px; box-shadow:2px 2px 0 #5a4636;';
+      row.style.cssText = 'display:flex; align-items:center; gap:12px; background:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; padding:10px 12px;';
       const av = document.createElement('div');
-      av.style.cssText = `width:36px; height:36px; border-radius:50%; border:2.5px solid #5a4636; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; color:#5a4636; flex:none; background:${a.accent || '#ffce6b'};`;
+      av.style.cssText = `width:36px; height:36px; border-radius:50%; border:1.5px solid #2b2826; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; color:#f6f0e2; flex:none; background:${pigment(a.accent)};`;
       av.textContent = this._initials(a);
       const info = document.createElement('div');
       info.style.cssText = 'flex:1; min-width:0;';
-      info.innerHTML = `<div style="font-size:14px; font-weight:700; color:#5a4636;"></div><div style="font-size:11px; color:#a8825c; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div><div style="font-size:11px; color:#5b8580; overflow-wrap:anywhere;"></div>`;
+      info.innerHTML = `<div style="font-size:14px; font-weight:700; color:#2b2826;"></div><div style="font-size:11px; color:#6f6a62; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div><div style="font-size:11px; color:#3f6f8f; overflow-wrap:anywhere;"></div>`;
       info.children[0].textContent = a.name;
       info.children[1].textContent = `${a.role || ''} · ${a.workDir || ''}`;
       info.children[1].title = info.children[1].textContent;
       info.children[2].textContent = this.modelPicker?.describe(a) || '';
       const open = document.createElement('div');
-      open.style.cssText = 'cursor:pointer; background:#fde7c8; border:2px solid #5a4636; border-radius:9px; padding:5px 10px; font-size:11.5px; font-weight:600; color:#b9791a;';
+      open.style.cssText = 'cursor:pointer; background:#e9dfc9; border:1.5px solid #2b2826; border-radius:2px; padding:5px 10px; font-size:11.5px; font-weight:600; color:#b9791a;';
       open.textContent = tr("对话");
       open.onclick = () => { this.activeId = a.id; this._renderHeader(); this._renderChat(); this._closeTeam(); };
       const edit = document.createElement('div');
-      edit.style.cssText = 'cursor:pointer; background:#fff; border:2px solid #5a4636; border-radius:9px; padding:5px 10px; font-size:11.5px; font-weight:600; color:#5a4636;';
+      edit.style.cssText = 'cursor:pointer; background:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; padding:5px 10px; font-size:11.5px; font-weight:600; color:#2b2826;';
       edit.textContent = tr("编辑");
       edit.onclick = () => this._openEdit(a.id);
       row.append(av, info, open, edit);
@@ -1028,7 +1082,7 @@ class Office {
       this._savePlayer();
       this._applyPlayerBadge();
       this._renderTeam();
-      this._toast(`${tr("✅ 已更新，")}${this.player.name}${tr(" 继续搬砖")}`);
+      this._toast(`${tr("✓ 已更新，")}${this.player.name}${tr(" 继续搬砖")}`);
       this._closeEdit();
       return;
     }
@@ -1040,7 +1094,7 @@ class Office {
     const choice = this.modelPicker?.selection();
     if (!choice) return;
     const systemPrompt = $('og-f-prompt').value.trim();
-    if (!name || !role || (!workDir && !this.browserFolders?.enabled)) { this._toast(tr("请填写名字、角色和工作目录")); return; }
+    if (!name || !role || !workDir) { this._toast(tr("请填写名字、角色和工作目录")); return; }
 
     let config;
     const orig = this.editingId && this.byId[this.editingId];
@@ -1049,13 +1103,10 @@ class Office {
     } else {
       const id = name.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-') + '-' + Date.now();
       config = { id, name, role, accent, workDir, tools: tools.length ? tools : ['Edit', 'Read', 'Bash'], ...choice, avatar: null,
-        systemPrompt: systemPrompt || (this.hosted && !this.workspaceEnabled
-          ? `${tr("你是 ")}${role}${tr("。根据用户提供的上下文给出方案、代码建议和验证步骤，不编造已执行的操作。")}`
-          : `${tr("你是 ")}${role}${tr("，负责 ")}${workDir}${tr(" 项目。收到任务后先读相关文件再动手，完成后简短汇报。")}`) };
+        systemPrompt: systemPrompt || `${tr("你是 ")}${role}${tr("，负责 ")}${workDir}${tr(" 项目。收到任务后先读相关文件再动手，完成后简短汇报。")}` };
     }
-    if (!this.hosted) config[choice.modelProvider === 'codex' ? 'codexModel' : 'model'] = choice.modelId || null;
-    if (this.browserFolders?.enabled) this.browserFolders.apply(config);
-    if (this.ws.send({ type: 'add_agent', config, language: getLanguage() }) && this.hosted) this.modelPicker?.stage(config.id, choice);
+    config[choice.modelProvider === 'codex' ? 'codexModel' : 'model'] = choice.modelId || null;
+    this.ws.send({ type: 'add_agent', config, language: getLanguage() });
     this._closeEdit();
   }
   _deleteEdit() {
@@ -1067,8 +1118,8 @@ class Office {
   _addAgent() { this._closeTeam(); this._openEdit(null); }
 
   _openLogin() {
-    $('og-status-claude').textContent = tr("⏳ 正在检测...");
-    $('og-status-codex').textContent = tr("⏳ 正在检测...");
+    $('og-status-claude').textContent = tr("正在检测...");
+    $('og-status-codex').textContent = tr("正在检测...");
     this.ws.send({ type: 'get_auth_status' });
     $('og-login-step-1').style.display = 'flex';
     $('og-login-step-2').style.display = 'none';
@@ -1108,7 +1159,7 @@ class Office {
       const zip = $('og-weather-zip').value.trim();
       const country = $('og-weather-country').value;
       this.ws.send({ type: 'set_location', zip, country });
-      this._toast(zip ? `${tr("📍 正在切换到邮编 ")}${zip}…` : tr("📍 正在恢复自动定位…"));
+      this._toast(zip ? `${tr("◎ 正在切换到邮编 ")}${zip}…` : tr("◎ 正在恢复自动定位…"));
       $('og-weather-modal').style.display = 'none';
     };
     $('og-weather-save').onclick = saveWeatherLoc;
@@ -1120,7 +1171,7 @@ class Office {
     $('og-autocompact').onchange = (e) => {
       const k = Number(e.target.value) || 0;
       this.ws.send({ type: 'set_autocompact', thresholdK: k });
-      this._toast(k ? `${tr("🗜️ 自动压缩已开启：会话累计超 ")}${k}${tr("k 自动压缩")}` : tr("🗜️ 自动压缩已关闭"));
+      this._toast(k ? `${tr("自动压缩已开启：会话累计超 ")}${k}${tr("k 自动压缩")}` : tr("自动压缩已关闭"));
     };
     $('og-login-btn').onclick = () => this._openLogin();
     $('og-login-close').onclick = () => this._closeLogin();
@@ -1139,7 +1190,7 @@ class Office {
       $('og-login-step-1').style.display = 'none';
       $('og-login-step-2').style.display = 'flex';
       $('og-login-provider-title').textContent = `${provider === 'codex' ? 'Codex' : 'Claude'}${tr(" OAuth 授权流程")}`;
-      $('og-login-status').textContent = tr("⏳ 正在启动登录进程...");
+      $('og-login-status').textContent = tr("正在启动登录进程...");
       $('og-login-console').textContent = '';
       $('og-login-link-box').style.display = 'none';
       $('og-login-code-box').style.display = 'none';
@@ -1214,6 +1265,7 @@ class Office {
 
   // 数字键瞬移到第 N 个同事旁边
   _teleportTo(id) {
+    if (this.ink) { this.ink.teleport(id); return; }
     const slot = this.slots[id];
     if (!slot) return;
     const [ax, ay] = slot.anchor;
@@ -1229,7 +1281,7 @@ class Office {
     this.consoleOpen = (force === undefined) ? !this.consoleOpen : force;
     $('og-console').style.display = this.consoleOpen ? 'flex' : 'none';
     const btn = $('og-console-btn');
-    btn.style.background = this.consoleOpen ? '#ff8c42' : '#5a4636';
+    btn.style.background = this.consoleOpen ? '#b5362a' : '#2b2826';
     if (this.consoleOpen) {
       // 打开时把缓存的日志一次性渲染出来（关闭期间只缓存不渲染）
       const body = $('og-console-body');
@@ -1259,10 +1311,10 @@ class Office {
     const ss = String(t.getSeconds()).padStart(2, '0');
     const txt = d.text || '';
     // 按内容上色：错误红、完成绿、心跳黄、启动青
-    let color = '#d8c4a0';
+    let color = '#d9d2c2';
     if (/stderr|✖|⚠|失败|错误/.test(txt)) color = '#ff8f6b';
     else if (/✔|完成|💬/.test(txt)) color = '#9be29b';
-    else if (/⏳|↻/.test(txt)) color = '#ffce6b';
+    else if (/⏳|↻/.test(txt)) color = '#d9a441';
     else if (/▶|pid=/.test(txt)) color = '#7fd4d4';
 
     const row = document.createElement('div');
@@ -1327,10 +1379,10 @@ class Office {
     if (!t) {
       t = document.createElement('div');
       t.id = 'og-toast';
-      t.style.cssText = 'position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#d9694a; color:#fff; border:2.5px solid #5a4636; border-radius:12px; padding:8px 16px; font-family:Fredoka,sans-serif; font-size:13px; font-weight:600; z-index:200; box-shadow:2px 3px 0 #5a4636;';
+      t.style.cssText = 'position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#2b2826; color:#f6f0e2; border:1.5px solid #2b2826; border-radius:2px; padding:8px 16px; font-family:"Noto Serif SC",serif; font-size:13px; font-weight:600; z-index:200;';
       document.body.appendChild(t);
     }
-    t.textContent = '⚠ ' + msg;
+    t.textContent = '※ ' + msg;
     t.style.display = 'block';
     clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => { t.style.display = 'none'; }, 4000);
@@ -1355,7 +1407,7 @@ class Office {
   // 办公室排行的 key 是 agentId → 映射成 agent 名/emoji
   _agentLabel(agentId) {
     const a = this.byId[agentId];
-    return a ? `${a.emoji || '🤖'} ${a.name}` : agentId;
+    return a ? a.name : agentId;
   }
 
   // iTerm 排行的 key 是项目目录 → 取项目名（不映射成 agent）
@@ -1397,15 +1449,15 @@ class Office {
     if (!(t.inp + t.cc + t.cr) && !Object.keys(t.missing).length) return '';
     const fs = compact ? 11.5 : 12;
     const chip = (bg, fg, label, v, title) =>
-      `<span title="${title}" style="display:inline-flex; align-items:center; gap:2px; background:${bg}; border:1.5px solid #5a4636; border-radius:6px; padding:2px 7px; font-size:${fs}px; font-weight:700; color:${fg};">${label} ${v === null ? '—' : this._fmtTok(v)}</span>`;
+      `<span title="${title}" style="display:inline-flex; align-items:center; gap:2px; background:${bg}; border:1.5px solid #2b2826; border-radius:2px; padding:2px 7px; font-size:${fs}px; font-weight:700; color:${fg};">${label} ${v === null ? '—' : this._fmtTok(v)}</span>`;
     const chips = [
-      chip('#ffe3e3', '#c0392b', tr("✍️ 纯输入"), t.missing.input ? null : t.inp, tr(this.hosted ? "服务商报告的非缓存输入；缓存字段缺失时按已报告输入统计" : "没吃到缓存、全价重算的输入（1x）")),
-      chip('#fde7c8', '#b9791a', tr("📷 缓存写"), t.missing.cacheCreate ? null : t.cc, tr(this.hosted ? "服务商报告的缓存写入 Tokens；未返回时显示 —" : "写入缓存（拍照），比全价略贵（1.25x）")),
-      chip('#e3f6e3', '#2e7d32', tr("📄 缓存读"), t.missing.cacheRead ? null : t.cr, tr(this.hosted ? "服务商报告的缓存读取 Tokens；未返回时显示 —" : "从缓存复用（贴照片），便宜 90%（0.1x）")),
+      chip('#ffe3e3', '#c0392b', tr("纯输入"), t.missing.input ? null : t.inp, tr(this.hosted ? "服务商报告的非缓存输入；缓存字段缺失时按已报告输入统计" : "没吃到缓存、全价重算的输入（1x）")),
+      chip('#e9dfc9', '#b9791a', tr("缓存写"), t.missing.cacheCreate ? null : t.cc, tr(this.hosted ? "服务商报告的缓存写入 Tokens；未返回时显示 —" : "写入缓存（拍照），比全价略贵（1.25x）")),
+      chip('#e3f6e3', '#2e7d32', tr("缓存读"), t.missing.cacheRead ? null : t.cr, tr(this.hosted ? "服务商报告的缓存读取 Tokens；未返回时显示 —" : "从缓存复用（贴照片），便宜 90%（0.1x）")),
     ].join('');
     const hit = t.missing.input || t.missing.cacheCreate || t.missing.cacheRead ? '—' : t.hit.toFixed(0) + '%';
     const reuse = t.missing.cacheCreate || t.missing.cacheRead || !t.cc ? '—' : t.reuse.toFixed(1) + 'x';
-    const metrics = `<span style="font-size:${fs}${tr("px; color:#a8825c; font-weight:600;\" title=\"命中率 = 缓存读 ÷ 全部输入；复用 = 缓存读 ÷ 缓存写（一张照片贴了几次）\">命中 ")}${hit} · ${tr("复用 ")}${reuse}</span>`;
+    const metrics = `<span style="font-size:${fs}${tr("px; color:#6f6a62; font-weight:600;\" title=\"命中率 = 缓存读 ÷ 全部输入；复用 = 缓存读 ÷ 缓存写（一张照片贴了几次）\">命中 ")}${hit} · ${tr("复用 ")}${reuse}</span>`;
     return `<div style="margin-top:${compact ? 4 : 8}px; display:flex; flex-wrap:wrap; gap:5px; align-items:center; ${compact ? 'padding-left:14px;' : ''}">${chips}${metrics}</div>`;
   }
 
@@ -1413,11 +1465,11 @@ class Office {
     const isOffice = this.usageSource === 'office';
     const actualSourceKey = (isOffice && this.usageDim === 'session') ? 'officeSessions' : this.usageSource;
     const src = this.usage && this.usage[actualSourceKey];
-    const label = isOffice ? tr("🏢 办公室") : '💻 iTerm';
+    const label = isOffice ? tr("办公室") : 'iTerm';
     $('og-usage-title').textContent = `${label}${tr(" · 用量明细")}`;
     const stats = $('og-usage-stats'), tabs = $('og-usage-tabs'), rank = $('og-usage-rank');
     stats.innerHTML = ''; tabs.innerHTML = ''; rank.innerHTML = '';
-    if (!src) { stats.innerHTML = tr("<div style=\"font-size:14px;color:#a8825c;\">暂无数据</div>"); $('og-usage-foot').textContent = ''; return; }
+    if (!src) { stats.innerHTML = tr("<div style=\"font-size:14px;color:#6f6a62;\">暂无数据</div>"); $('og-usage-foot').textContent = ''; return; }
 
     // Dimensions (按成员 / 按会话)
     const dims = $('og-usage-dims');
@@ -1427,7 +1479,7 @@ class Office {
       [['member', tr("按成员")], ['session', tr("按会话")]].forEach(([dim, lbl]) => {
         const on = this.usageDim === dim;
         const t = document.createElement('div');
-        t.style.cssText = `cursor:pointer; padding:3px 10px; border-radius:6px; font-size:11.5px; font-weight:600; border:1.8px solid #5a4636; ${on ? 'background:#ff8c42; color:#fff;' : 'background:#fff; color:#a8825c;'}`;
+        t.style.cssText = `cursor:pointer; padding:3px 10px; border-radius:2px; font-size:11.5px; font-weight:600; border:1.8px solid #2b2826; ${on ? 'background:#b5362a; color:#fbf7ec;' : 'background:#fbf7ec; color:#6f6a62;'}`;
         t.textContent = lbl;
         t.onclick = () => { this.usageDim = dim; this._renderUsage(); };
         dims.appendChild(t);
@@ -1438,19 +1490,19 @@ class Office {
 
     [[tr("今日"), src.today], [tr("本周"), src.week], [tr("累计"), src.total]].forEach(([name, b]) => {
       const c = document.createElement('div');
-      c.style.cssText = 'flex:1; background:#fff; border:2.5px solid #5a4636; border-radius:12px; padding:11px 12px; box-shadow:2px 2px 0 #5a4636; display:flex; flex-direction:column;';
+      c.style.cssText = 'flex:1; background:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; padding:11px 12px; display:flex; flex-direction:column;';
       
       let modelsHtml = '';
       if (b.models && Object.keys(b.models).length) {
         const modelParts = Object.entries(b.models)
           .sort((x, y) => y[1].billable - x[1].billable)
-          .map(([model, mb]) => `<span style="display:inline-flex; align-items:center; background:#fde7c8; border:1.5px solid #5a4636; border-radius:6px; padding:2px 7px; font-size:11.5px; font-weight:700; color:#b9791a;">${model}: ${this._fmtTok(mb.billable)}</span>`)
+          .map(([model, mb]) => `<span style="display:inline-flex; align-items:center; background:#e9dfc9; border:1.5px solid #2b2826; border-radius:2px; padding:2px 7px; font-size:11.5px; font-weight:700; color:#b9791a;">${model}: ${this._fmtTok(mb.billable)}</span>`)
           .join('');
         modelsHtml = `<div style="margin-top:8px; display:flex; flex-wrap:wrap; gap:5px;">${modelParts}</div>`;
       }
 
-      c.innerHTML = `<div style="font-size:13px; color:#a8825c; font-weight:600;">${name}</div>
-        <div style="font-size:23px; font-weight:700; color:#5a4636; line-height:1.3;">${this._fmtTok(b.billable)}${tr("</div>\n        <div style=\"font-size:11px; color:#bfa07a; flex:1;\">输出 ")}${b.missing?.output ? '—' : this._fmtTok(b.output)} · ${b.msgs}${tr(" 条</div>\n        ")}${this._tierHtml(b)}
+      c.innerHTML = `<div style="font-size:13px; color:#6f6a62; font-weight:600;">${name}</div>
+        <div style="font-size:23px; font-weight:700; color:#2b2826; line-height:1.3;">${this._fmtTok(b.billable)}${tr("</div>\n        <div style=\"font-size:11px; color:#8a8478; flex:1;\">输出 ")}${b.missing?.output ? '—' : this._fmtTok(b.output)} · ${b.msgs}${tr(" 条</div>\n        ")}${this._tierHtml(b)}
         ${modelsHtml}`;
       stats.appendChild(c);
     });
@@ -1458,7 +1510,7 @@ class Office {
     [['today', tr("今日")], ['week', tr("本周")], ['total', tr("累计")]].forEach(([k, lbl]) => {
       const on = this.usageRank === k;
       const t = document.createElement('div');
-      t.style.cssText = `cursor:pointer; padding:4px 13px; border-radius:8px; font-size:13px; font-weight:600; border:2px solid #5a4636; ${on ? 'background:#ff8c42; color:#fff;' : 'background:#fff; color:#a8825c;'}`;
+      t.style.cssText = `cursor:pointer; padding:4px 13px; border-radius:2px; font-size:13px; font-weight:600; border:1.5px solid #2b2826; ${on ? 'background:#b5362a; color:#fbf7ec;' : 'background:#fbf7ec; color:#6f6a62;'}`;
       t.textContent = lbl;
       t.onclick = () => { this.usageRank = k; this._renderUsage(); };
       tabs.appendChild(t);
@@ -1466,7 +1518,7 @@ class Office {
 
     const list = [...(src.items || [])].sort((a, b) => b[this.usageRank].billable - a[this.usageRank].billable)
       .filter(p => p[this.usageRank].billable > 0).slice(0, 8);
-    if (!list.length) { rank.innerHTML = tr("<div style=\"font-size:13.5px; color:#a8825c; padding:6px 2px;\">该时段暂无用量</div>"); }
+    if (!list.length) { rank.innerHTML = tr("<div style=\"font-size:13.5px; color:#6f6a62; padding:6px 2px;\">该时段暂无用量</div>"); }
     const max = list.length ? list[0][this.usageRank].billable : 1;
     list.forEach((p, i) => {
       const v = p[this.usageRank].billable;
@@ -1492,18 +1544,18 @@ class Office {
       if (itemData.models && Object.keys(itemData.models).length) {
         const modelParts = Object.entries(itemData.models)
           .sort((x, y) => y[1].billable - x[1].billable)
-          .map(([model, mb]) => `<span style="font-size:12.5px; color:#bfa07a; margin-right:11px; font-weight:600;">${model}: ${this._fmtTok(mb.billable)}</span>`)
+          .map(([model, mb]) => `<span style="font-size:12.5px; color:#8a8478; margin-right:11px; font-weight:600;">${model}: ${this._fmtTok(mb.billable)}</span>`)
           .join('');
         
         let timeRangeHtml = '';
         if (this.usageDim === 'session' && itemData.minTs && itemData.maxTs) {
-          timeRangeHtml = `<span style="font-size:12.5px; color:#a8825c; font-weight:600; margin-left:auto;">🕒 ${this._formatSessionTime(itemData.minTs, itemData.maxTs)}</span>`;
+          timeRangeHtml = `<span style="font-size:12.5px; color:#6f6a62; font-weight:600; margin-left:auto;">${this._formatSessionTime(itemData.minTs, itemData.maxTs)}</span>`;
         }
         agentModelsHtml = `<div style="display:flex; align-items:center; flex-wrap:wrap; margin-top:3px; padding-left:14px;">${modelParts}${timeRangeHtml}</div>`;
       }
 
-      row.innerHTML = `<div style="display:flex; justify-content:space-between; font-size:14.5px; color:#5a4636; font-weight:600; margin-bottom:4px;"><span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:400px;">${i + 1}. ${name}</span><span>${this._fmtTok(v)}</span></div>
-        <div style="height:10px; background:#fde7c8; border:1.5px solid #5a4636; border-radius:6px; overflow:hidden;"><div style="height:100%; width:${Math.max(4, Math.round(v / max * 100))}%; background:#ff8c42;"></div></div>
+      row.innerHTML = `<div style="display:flex; justify-content:space-between; font-size:14.5px; color:#2b2826; font-weight:600; margin-bottom:4px;"><span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:400px;">${i + 1}. ${name}</span><span>${this._fmtTok(v)}</span></div>
+        <div style="height:10px; background:#e9dfc9; border:1.5px solid #2b2826; border-radius:2px; overflow:hidden;"><div style="height:100%; width:${Math.max(4, Math.round(v / max * 100))}%; background:#b5362a;"></div></div>
         ${this._tierHtml(itemData, true)}
         ${agentModelsHtml}`;
       rank.appendChild(row);
@@ -1558,6 +1610,18 @@ class Office {
       let { x, y } = this.player;
       const up = this.keys['arrowup'] || this.keys['w'], dn = this.keys['arrowdown'] || this.keys['s'];
       const lf = this.keys['arrowleft'] || this.keys['a'], rt = this.keys['arrowright'] || this.keys['d'];
+      // 水墨场景自己画人和走动，这里只把按键交给它，并取回「走近了谁」和位置（位置另存为 ix/iy，不动旧场景的 x/y）
+      if (this.ink) {
+        this.ink.steer((up ? 1 : 0) - (dn ? 1 : 0), (rt ? 1 : 0) - (lf ? 1 : 0));
+        if (this._setNear(this.ink.near())) this.ink.prompt(this.nearId ? tr("按 E 找 ") + this._name(this.nearId) : '');
+        if (++frames % 30 === 0) {
+          const [ix, iy] = this.ink.position();
+          this.player = { ...this.player, ix, iy };
+          this._savePlayer();
+        }
+        requestAnimationFrame(loop);
+        return;
+      }
       if (up) y -= WALK_SPEED; if (dn) y += WALK_SPEED; if (lf) x -= WALK_SPEED; if (rt) x += WALK_SPEED;
       if (room && room.clientWidth) { x = Math.max(6, Math.min(room.clientWidth - 102, x)); y = Math.max(198, Math.min(room.clientHeight - 150, y)); }
       this.player = { ...this.player, x, y };
@@ -1573,11 +1637,7 @@ class Office {
         const d = Math.hypot(cx - s.anchor[0], cy - s.anchor[1]);
         if (d < nd) { nd = d; near = id; }
       }
-      const newNear = nd < NEAR_DIST ? near : null;
-      if (newNear !== this.nearId) {
-        this.nearId = newNear;
-        if (newNear && newNear !== this.activeId) { this.activeId = newNear; this._renderHeader(); this._renderChat(); }
-      }
+      this._setNear(nd < NEAR_DIST ? near : null);
       if (this.nearId) { promptEl.style.opacity = '1'; if (promptName) promptName.textContent = this._name(this.nearId); }
       else promptEl.style.opacity = '0';
 
@@ -1602,10 +1662,18 @@ class Office {
     requestAnimationFrame(loop);
   }
 
-  // ── EXIT 门的打工人劝退语 ─────────────────────────────────
-  _showDoorBubble(doorCenterX) {
+  // 走近的同事变了 → 自动切到 TA 的聊天框；返回是否变了
+  _setNear(newNear) {
+    if (newNear === this.nearId) return false;
+    this.nearId = newNear;
+    if (newNear && newNear !== this.activeId) { this.activeId = newNear; this._renderHeader(); this._renderChat(); }
+    return true;
+  }
+
+  // ── EXIT 门的打工人劝退语（水墨场景里由月洞门来说）─────────
+  _doorLine() {
     const LINES = [
-      tr("小小牛马，想去哪儿呢？赶紧回去干活 🐴"),
+      tr("小小牛马，想去哪儿呢？赶紧回去干活"),
       tr("门是装饰品，就像你的下班时间。"),
       tr("出去？这事儿 KPI 同意了吗？"),
       tr("外面没有老板，但也没有工资哦。"),
@@ -1615,24 +1683,28 @@ class Office {
       tr("今天的你也是公司最靓的牛马，回去吧。"),
       tr("自由是留给交付完的人的。"),
       tr("早上进来的时候，没想过还能出去吧？"),
-      tr("检测到摸鱼企图，已通知 PM 👀"),
+      tr("检测到摸鱼企图，已通知 PM"),
       tr("EXIT 的意思是：Effort × Immediately，快去。"),
     ];
+    return LINES[Math.floor(Math.random() * LINES.length)];
+  }
+
+  _showDoorBubble(doorCenterX) {
     let bub = document.getElementById('og-door-bubble');
     if (!bub) {
       bub = document.createElement('div');
       bub.id = 'og-door-bubble';
       // 挂在门的左侧（门贴屏幕右缘，放下方/居中会被裁掉），尾巴朝右指着门
-      bub.style.cssText = 'position:absolute; z-index:60; width:225px; background:#fff; border:3px solid #5a4636; border-radius:14px; box-shadow:3px 3px 0 #5a4636; padding:10px 14px; font-size:13.5px; font-weight:600; color:#5a4636; line-height:1.5; transition:opacity .25s; pointer-events:none;';
+      bub.style.cssText = 'position:absolute; z-index:60; width:225px; background:#fbf7ec; border:1.5px solid #2b2826; border-radius:2px; padding:10px 14px; font-size:13.5px; font-weight:600; color:#2b2826; line-height:1.5; transition:opacity .25s; pointer-events:none;';
       const tail = document.createElement('div');
-      tail.style.cssText = 'position:absolute; right:-10px; top:50%; transform:translateY(-50%) rotate(45deg); width:14px; height:14px; background:#fff; border-right:3px solid #5a4636; border-top:3px solid #5a4636;';
+      tail.style.cssText = 'position:absolute; right:-10px; top:50%; transform:translateY(-50%) rotate(45deg); width:14px; height:14px; background:#fbf7ec; border-right:1.5px solid #2b2826; border-top:1.5px solid #2b2826;';
       bub.appendChild(tail);
       const txt = document.createElement('div');
       txt.id = 'og-door-bubble-text';
       bub.appendChild(txt);
       $('og-map').appendChild(bub);
     }
-    document.getElementById('og-door-bubble-text').textContent = LINES[Math.floor(Math.random() * LINES.length)];
+    document.getElementById('og-door-bubble-text').textContent = this._doorLine();
     const doorEl = $('og-door'), room = $('og-map');
     if (doorEl && room) {
       const dLeft = doorEl.getBoundingClientRect().left - room.getBoundingClientRect().left;

@@ -4,37 +4,34 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`npm start` and `npm run start:local` both run `server/publicServer.js`. Local binds to loopback; production binds to all interfaces. Visitor data is owned by the browser: real chat in `vo_office_history`, Demo chat separately, teammate settings in `vo_office_settings_v1`, pending plans in `vo_office_plan_v1`, model choices/usage and OAuth credentials in their existing localStorage keys. `client/src/browserState.js` handles settings locally and attaches the needed history/settings snapshot to each AI request. Never reintroduce a server recovery cookie, 24-hour workspace cache, account-presence map, cross-request chat map or pending-plan closure. The router in `server/hostedSession.js` holds only active request/login/refresh operations; `server/officeTask.js` owns one request's temporary data and releases it after cleanup. Browser refresh cancels unfinished work and restores saved data from the browser. Do not claim this has been functionally tested: the owner requests manual testing; this change has static checks only.
+"Agents Office" — a visual office where each on-screen teammate is a real Claude Code / Codex agent. The player walks up to a teammate to chat with that agent, or talks to the **PM** agent, which decomposes a request into tasks, delegates them to other agents (visualized as the PM walking over and handing off work), and runs them as actual `claude` / `codex` CLI subprocesses against real project directories.
 
-The original Models & sign-in modal, normal new-tab authorization link and no-API-key choice remain. `server/browserAuth.js` performs temporary OAuth/refresh exchanges, returns tokens to the owning browser, and cleans pending state. Inference uses official CLIs with the matching browser token, one isolated temporary runtime per call, session persistence disabled and no credential cache. Per-user Console inspection events are sent only to the browser; backend/proxy request logs must not record visitor data. Cleanup failures must be reported rather than described as successful data release.
+There are two runtimes, and they must stay separate:
 
-Project folders remain on the visitor's computer: localStorage stores names/IDs, IndexedDB stores handles, browser permission is checked again on reload. `server/browserWorkspace.js` forwards only List/Read/Write/Edit through a temporary authenticated MCP bridge for the current call. Native filesystem/shell tools remain disabled; no visitor project is staged or used as server cwd. Role prompts follow the chosen UI language unless customized. Live Logs opens by default. Demo is fully scripted and does not invoke AI/file tools. Preserve these behaviors unless the user requests a change.
+- **Local version** — `npm start` runs `server/index.js`. Single user, on the owner's own computer: agents use the owner's CLI login, edit files and run commands in their `workDir`. It listens on `127.0.0.1` only and rejects requests and WebSocket handshakes whose `Origin` is another site, because agents run with permission checks skipped.
+- **Website** — `server/publicServer.js` (`npm run start:demo` locally; the Docker image / AWS). It plays the scripted shop Demo (`server/demoShop.js`) and nothing else: no AI calls, no sign-in, no visitor files, no uploads. `server/hostedSession.js` rejects `chat`, `confirm_plan`, `compact` and login messages. The owner decided Live mode does not belong on the public web page, so do not add AI calls, credentials or file access to the website; real AI work belongs to the local version.
 
-## Legacy source reference (not the npm/AWS website runtime)
+Both serve the same `client/`. `client/src/hosted.js` and `client/src/browserState.js` switch to the Demo-only website UI only when the server sends `office_bootstrap`; otherwise the client talks to the local server's protocol below. The Demo transcript is kept in the visitor's browser (`vo_office_demo_history_v1`).
 
-The remaining architecture notes describe the retained older single-user implementation. It writes local files and is not covered by the browser-only storage contract. Do not route npm or AWS entry points back to it.
-
-"Virtual Office" — a 2D pixel-art game (Phaser 3) where each on-screen NPC is a real Claude Code agent. The player walks up to an NPC to chat with that agent, or talks to the **PM** agent which decomposes a request into tasks, delegates them to other agents (visualized as the PM walking over and handing off work), and runs them as actual `claude` CLI subprocesses against real project directories.
-
-UI strings and agent system prompts are in Chinese; code and identifiers are in English.
+UI strings and agent system prompts are in Chinese (English via `client/src/translations.js`); code and identifiers are in English.
 
 ## Commands
 
 ```bash
-npm start        # request-only backend on :3000; browser-owned visitor data
-npm run start:local # alias for the same request-only backend
+npm start        # local version (server/index.js) on 127.0.0.1:3000
+npm run start:demo # website (Demo only, server/publicServer.js)
 npm test         # run all Jest tests
 npx jest tests/pmOrchestrator.test.js          # single test file
 npx jest -t "scheduleTasks"                    # single test by name
 ```
 
-There is no frontend build step. `npm run check` checks JavaScript syntax; `npm test` includes public-runtime isolation, streaming fixtures and real HTTP/WebSocket integration. The active client is native DOM/SVG in `client/src/app.js`; the older Phaser sources remain for reference.
+There is no frontend build step. `npm run check` checks JavaScript syntax; `npm test` includes the Demo website over real HTTP/WebSocket. The active client is native DOM/SVG in `client/src/app.js`; the older Phaser sources remain for reference. The office map is drawn by the ink-wash Three.js scene in `client/src/ink3d.js` (three.js from the jsdelivr import map in `client/index.html`, desk layout in `client/src/inkLayout.js`): `app.js` owns all state and drives the scene through `this.ink`, and when WebGL or three.js is unavailable the classic DOM scene (elements marked `og-old`) keeps working, so keep both paths in step.
 
 ## Architecture
 
-**Three layers, connected by a single WebSocket:**
+**Local version: three layers, connected by a single WebSocket:**
 
-1. **Browser (Phaser game)** — `client/src/`. `main.js` boots two scenes: `GameScene` (world, player movement, NPCs) and `UIScene` (chat panels, mode toggle, add-agent form). `WSClient` wraps the socket and re-dispatches each server message as a DOM `Event` whose `type` is the message's `type` field — scenes subscribe with `addEventListener('agent_move', ...)` etc.
+1. **Browser** — `client/src/app.js` (the `Office` controller). `WSClient` wraps the socket and re-dispatches each server message as a DOM `Event` whose `type` is the message's `type` field — the client subscribes with `addEventListener('agent_move', ...)` etc.
 2. **Node server** — `server/`. `index.js` wires Express (static client) + `ws.WebSocketServer`, seeds default agents on boot, and routes every socket message to `wsHandler.handleMessage`.
 3. **Claude CLI subprocesses** — `claudeRunner.spawnAgent` shells out to the real `claude` binary in non-interactive mode (`-p`) with `--output-format stream-json`, parsing each stdout line into text/done/error chunks streamed back over the socket.
 
@@ -54,10 +51,10 @@ Client → server: `chat` `{agentId, message}`, `set_mode` `{mode}`, `add_agent`
 
 Server → client: `agents_list` `{agents}`, `chat_chunk` `{agentId, text, done}` (streaming), `plan_preview` `{plan}`, `agent_move` `{agentId, toAgentId}`, `agent_bubble` `{agentId, text}`, `agent_status` `{agentId, status, result}`, `error` `{message}`.
 
-When adding a new feature that spans the wire, you typically touch four places: a `case` in `wsHandler.handleMessage`, a `send`/`broadcast` call, a `WSClient` event listener in a scene, and the rendering in `GameScene`/`UIScene` or an entity (`Player`, `AgentNPC`).
+When adding a new feature that spans the wire, you typically touch four places: a `case` in `wsHandler.handleMessage`, a `send`/`broadcast` call, a `WSClient` event listener and the rendering in `app.js` (and `ink3d.js` for the scene).
 
 ## Important details
 
 - **Single-user assumption.** Streaming `chat_chunk` output during plan execution is pushed to `[...wss.clients][0]` (the first connected client), while lifecycle events (`agent_status`, etc.) are broadcast to all. Multi-client support is not built.
 - `CLAUDE_BIN` can override the `claude` binary path; otherwise the executable is resolved from `PATH`. `CODEX_BIN` does the same for Codex. `PORT` overrides 3000.
-- Tests are pure-logic unit tests (`agentManager`, `claudeRunner` parsing/arg-building, `pmOrchestrator`, `animController`) — `testEnvironment: 'node'`, no DOM/Phaser/network. There are no client-side tests.
+- Tests are Node tests (`testEnvironment: 'node'`): pure-logic units (`agentManager`, `claudeRunner`, `pmOrchestrator`, `animController`, `inkLayout`, `i18n`) plus the Demo website (`hostedSession`, `publicOffice`). There are no browser tests.

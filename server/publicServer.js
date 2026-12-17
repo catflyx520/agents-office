@@ -3,11 +3,10 @@ const http = require('node:http');
 const path = require('node:path');
 const { WebSocketServer } = require('ws');
 const { createSession } = require('./hostedSession');
-const { oauthCallback } = require('./browserAuth');
 
+// The public website: static client plus the scripted Demo over WebSocket. No AI calls.
 function createPublicServer(options = {}) {
-  const workspace = options.workspace === true;
-  const sessionOptions = { generateImpl: options.generateImpl, demoDelay: options.demoDelay, accountFactory: options.accountFactory, workspace };
+  const sessionOptions = { demoDelay: options.demoDelay };
   const sessions = new Set();
   let closing = false;
   const app = express();
@@ -19,15 +18,8 @@ function createPublicServer(options = {}) {
     }
     next();
   });
-  app.use((req, res, next) => {
-    if (!workspace || req.method !== 'GET' || !['/', '/index.html'].includes(req.path)) return next();
-    // Retire the old recovery cookie; no backend lookup uses it anymore.
-    res.clearCookie(`office_workspace_${req.socket.localPort}`, { httpOnly: true, sameSite: 'strict', path: '/' });
-    next();
-  });
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', access: 'public', uploads: false, defaultMode: 'demo' }));
-  app.get('/auth/callback', oauthCallback);
-  // Reject before reading/parsing request bodies. Neither mode writes uploads.
+  // Reject before reading/parsing request bodies. The website never writes uploads.
   app.all('/upload', (req, res) => {
     res.set('Connection', 'close').status(410).json({ code: 'UPLOADS_DISABLED',
       error: 'Uploads are disabled to reduce running costs.' });
@@ -57,11 +49,11 @@ function createPublicServer(options = {}) {
       let message;
       try { message = JSON.parse(raw.toString()); } catch { send({ type: 'error', message: 'Invalid message.' }); return; }
       if (lastActivity - windowStart > 60000) { windowStart = lastActivity; count = 0; }
-      if (message?.type !== 'browser_tool_result' && ++count > 60) { send({ type: 'error', message: 'Too many messages. Please wait a minute.' }); return; }
+      if (++count > 60) { send({ type: 'error', message: 'Too many messages. Please wait a minute.' }); return; }
       Promise.resolve(session.receive(message)).catch(() => send({ type: 'error', message: 'The request could not be completed.' }));
     });
     const timer = setInterval(() => {
-      if (!socket.alive || (!workspace && Date.now() - lastActivity > 15 * 60000)) { socket.terminate(); return; }
+      if (!socket.alive || Date.now() - lastActivity > 15 * 60000) { socket.terminate(); return; }
       socket.alive = false; socket.ping();
     }, 25000);
     timer.unref();
@@ -81,11 +73,11 @@ function createPublicServer(options = {}) {
   } };
 }
 if (require.main === module) {
-  const workspace = process.env.NODE_ENV !== 'production';
-  const office = createPublicServer({ workspace });
+  const local = process.env.NODE_ENV !== 'production';
+  const office = createPublicServer();
   const { server } = office;
   const port = process.env.PORT || 3000;
-  server.listen(port, workspace ? '127.0.0.1' : '0.0.0.0', () => console.log(`Agents Office: http://localhost:${port} · browser-owned data; request-only backend; uploads disabled.`));
+  server.listen(port, local ? '127.0.0.1' : '0.0.0.0', () => console.log(`Agents Office website (Demo only): http://localhost:${port}`));
   let stopping = false;
   const shutdown = () => {
     if (stopping) return;

@@ -1,6 +1,8 @@
-# AWS deployment: public Demo + visitor-owned AI
+# AWS deployment: public Demo
 
-## Current rollout status
+The public site plays the scripted shop Demo only. It makes no AI calls, offers no sign-in and touches no visitor files; real AI teammates run in the local version (`npm start`, `server/index.js`). Live mode, browser credentials and the browser file bridge were removed from the site. The release notes below record earlier releases that still had Live mode.
+
+## Rollout history
 
 **Custom-domain WebSocket release deployed October 20, 2026 (America/Los_Angeles):** [Live site](https://catfly.dev/agent-office/), [successful workflow](https://github.com/catflyx520/agents-office/actions/runs/39516577540), application commit `4163d32ae41c9c0762dcf12a791012de10289d59`. The browser now uses the explicit `/agent-office/ws` path, rewritten by the existing CloudFront function to backend `/ws`. The original address uses `/ws`; backend `/` remains accepted for older clients. This avoids using the page's rewritten root as the WebSocket endpoint. Same-origin checks and browser-owned data behavior are unchanged.
 
@@ -37,7 +39,7 @@ The original instance has an older publishing helper that only replaces the app 
 4. Review the changes. **Only `DeployDocument` should change**. `UpdateMethod=NewVersion` keeps its existing name and updates the default document version. No EC2, AMI, bootstrap, security group or IAM change is included. If an instance replacement appears, stop and inspect the change set.
 5. Acknowledge the IAM notice if shown, submit and wait for **UPDATE_COMPLETE**.
 6. Run **GitHub Actions → Check and deploy current application → Run workflow**, `main`, enable deployment. The command downloads the deployment helper from the exact reviewed commit, builds the public image, checks its health, installs `nginx.public.conf` and reloads Nginx. It does not read the old website password or any provider key.
-7. Accept the release only after public HTML and assets return 200, `/upload` returns 410, Demo handoffs finish, Live mode requires a visitor key, cross-site requests are rejected, and the WebSocket survives 70 seconds of idle heartbeat traffic.
+7. Accept the release only after public HTML and assets return 200, `/upload` returns 410, Demo handoffs finish, AI chat is refused, cross-site requests are rejected, and the WebSocket survives 70 seconds of idle heartbeat traffic.
 
 The application image and proxy configuration roll back together if the new health/proxy check fails. The old password file and retained secret stay available for a deliberate rollback; they are not used by the public release. Merely updating CloudFormation does not publish the new application.
 

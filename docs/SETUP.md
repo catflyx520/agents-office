@@ -1,6 +1,6 @@
 # Agents Office 配置指南
 
-本文介绍原有的本地 CLI 版本，使用 `npm run start:local` 启动。默认的 `npm start` 现为 Demo + 自带 API 的网页版：Demo 无需任何配置，正式模式直接在页面填写自己的 API key；无需配置本机 CLI 或 `.env`。两种模式均禁用上传，以减少运行成本。
+本文介绍本地版，使用 `npm start` 启动：agent 用你本机的 Claude Code / Codex CLI 在你指定的项目目录里工作。公开网站只播放预设 Demo（本地预览用 `npm run start:demo`），不调用 AI。
 
 ## 本地 API Key 配置
 
@@ -40,7 +40,7 @@ Codex key 配置依据：[OpenAI 非交互模式文档](https://learn.chatgpt.co
 
 ## 项目结构
 
-- `client/`：Phaser 3 界面，无需构建。
+- `client/`：原生 DOM + Three.js 水墨场景，无需构建（Phaser 旧版源码仅作参考）。
 - `server/`：Express / WebSocket、任务编排和 CLI 子进程。
 - `tests/`：Jest 单元测试，运行 `npm test`。
 

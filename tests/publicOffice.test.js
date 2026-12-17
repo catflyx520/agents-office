@@ -1,8 +1,5 @@
 const { createPublicServer } = require('../server/publicServer');
 const { WebSocket } = require('ws');
-const { defaultAgents } = require('../server/officeTask');
-const snapshot = (experience = 'live') => ({ experience, controlMode: 'auto', agents: defaultAgents().map(agent => ({ ...agent, modelProvider: 'claude', modelId: '' })), histories: {} });
-
 let office, base, sockets;
 async function connect(path = '', options = {}) {
   const socket = new WebSocket(base.replace('http:', 'ws:') + path, options);
@@ -18,9 +15,7 @@ async function until(check) {
 }
 beforeEach(async () => {
   sockets = [];
-  office = createPublicServer({ demoDelay: 0, accountFactory: callback => ({ start: async provider => callback({ phase: 'credentials', provider, credentials: { accessToken: 'fixture-login-token-only', expiresAt: Date.now() + 600000 } }), submit() {}, clear() {}, close() {} }), generateImpl: jest.fn(async ({ credentials, onText }) => {
-    onText(`Real transport fixture for ${credentials.cliProvider}`); return { text: 'Test response', usage: { input: 4, output: 2 } };
-  }) });
+  office = createPublicServer({ demoDelay: 0 });
   await new Promise(resolve => office.server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${office.server.address().port}`;
 });
@@ -44,7 +39,7 @@ test('shop Demo automatically plays discussion, sample approval, parallel work a
   const a = await connect();
   await until(() => a.events.some(e => e.type === 'office_bootstrap'));
   expect(a.events.find(e => e.type === 'office_bootstrap').browserOwned).toBe(true);
-  a.send({ type: 'start_demo', language: 'en', snapshot: snapshot('demo') });
+  a.send({ type: 'start_demo', language: 'en' });
   const demoState = () => a.events.filter(e => e.type === 'demo_state').at(-1);
   await until(() => demoState()?.phase === 'complete' && !demoState().busy);
   const dialogue = a.events.filter(e => e.type === 'demo_user_message');
@@ -67,33 +62,18 @@ test('shop Demo automatically plays discussion, sample approval, parallel work a
   expect(a.events.some(e => e.type === 'token_usage' || e.type === 'usage' && e.report)).toBe(false);
 });
 
-test('only the requesting visitor receives model output; account state is never cached on the server', async () => {
+test('the website never starts AI work; another visitor sees nothing of a Demo', async () => {
   const a = await connect(), b = await connect();
-  let provideToken = true;
-  a.socket.on('message', raw => {
-    const event = JSON.parse(raw);
-    if (event.type === 'request_agent_auth') a.send({ type: 'agent_auth', requestId: event.requestId, agentId: event.agentId,
-      ...(provideToken ? { authentication: { provider: event.provider, accessToken: 'fixture-access-token-only', expiresAt: Date.now() + 600000 } } : { code: 'NOT_CONNECTED' }) });
-  });
-  a.send({ type: 'chat', agentId: 'backend-dev', message: 'Hello', language: 'en', snapshot: snapshot() });
-  await until(() => a.events.some(event => event.type === 'request_released'));
-  await until(() => a.events.at(-1)?.type === 'task_state' && !a.events.at(-1).busy);
-  expect(a.events.find(event => event.type === 'token_usage').record).toMatchObject({ input: 4, output: 2 });
-  expect(b.events.some(event => ['chat_chunk', 'token_usage', 'browser_credentials'].includes(event.type))).toBe(false);
-  expect(a.events.some(event => event.type === 'chat_chunk' && event.text.includes('claude'))).toBe(true);
-  provideToken = false;
-  a.send({ type: 'chat', agentId: 'backend-dev', message: 'Again', language: 'en', snapshot: snapshot() });
-  await until(() => a.events.some(event => event.type === 'error' && event.message.includes('not connected')));
-  expect(a.events.some(event => ['workspace_snapshot', 'auth_status_result'].includes(event.type))).toBe(false);
-});
-
-test('removed API-key and filesystem messages are rejected', async () => {
-  const a = await connect();
   for (const type of ['get_config', 'set_config', 'connect_api', 'disconnect_api']) a.send({ type, key: 'must-not-be-used' });
-  a.send({ type: 'chat', agentId: 'pm', message: 'read this', language: 'en', snapshot: snapshot(), attachments: [{ path: '/home/node/.env' }] });
-  await until(() => a.events.filter(e => e.type === 'error').length === 5);
+  a.send({ type: 'chat', agentId: 'pm', message: 'read this', language: 'en', attachments: [{ path: '/home/node/.env' }] });
+  a.send({ type: 'start_login', provider: 'claude', language: 'en' });
+  await until(() => a.events.filter(e => e.type === 'error').length === 2);
+  expect(a.events.filter(e => e.type === 'error').every(e => e.message.includes('only plays the Demo'))).toBe(true);
   expect(JSON.stringify(a.events)).not.toContain('must-not-be-used');
-  expect(a.events.some(e => e.type === 'chat_chunk')).toBe(false);
+  expect(a.events.some(e => ['chat_chunk', 'login_url', 'browser_credentials'].includes(e.type))).toBe(false);
+  a.send({ type: 'start_demo', language: 'en' });
+  await until(() => a.events.some(e => e.type === 'demo_state' && e.phase === 'complete'));
+  expect(b.events.some(e => ['chat_chunk', 'demo_state'].includes(e.type))).toBe(false);
 });
 
 test.each(['/', '/ws'])('browser cross-origin WebSocket handshakes are rejected at %s', async endpoint => {

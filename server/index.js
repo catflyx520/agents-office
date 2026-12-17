@@ -7,6 +7,7 @@ const path = require('path');
 const os = require('os');
 const { handleMessage, checkAutoCompact, getAutoCompactK, getCompactLog, setUsageProvider, getOfficeName } = require('./wsHandler');
 const { saveAgent, listAgents } = require('./agentManager');
+const { saveUpload } = require('./uploads');
 const { getSession } = require('./sessionStore');
 const { logBus } = require('./claudeRunner');
 const { report } = require('./tokenUsage');
@@ -15,7 +16,12 @@ const { fetchWeather, getWeather } = require('./weather');
 const PORT = process.env.PORT || 3000;
 const AGENTS_DIR = path.join(os.homedir(), '.virtual-office', 'agents');
 
+// Agents run with permission checks skipped, so only this page may drive them: a browser always sends Origin,
+// and another site's page must not reach the server through the visitor's browser.
+const sameSite = req => !req.headers.origin || [`http://${req.headers.host}`, `https://${req.headers.host}`].includes(req.headers.origin);
+
 const app = express();
+app.use((req, res, next) => sameSite(req) ? next() : res.status(403).json({ error: 'Cross-site requests are not allowed.' }));
 app.get('/healthz', (_req, res) => res.json({ status: 'ok' }));
 app.use(express.static(path.join(__dirname, '../client'), {
   etag: false,
@@ -29,13 +35,18 @@ app.use(express.static(path.join(__dirname, '../client'), {
 }));
 
 // 文件上传：客户端把原始字节 POST 过来（不用 multipart，免依赖），存盘后返回绝对路径
-app.all('/upload', (_req, res) => {
-  res.status(410).json({ code: 'UPLOADS_DISABLED', error: 'Uploads are disabled to reduce running costs.' });
+app.post('/upload', express.raw({ type: '*/*', limit: '25mb' }), (req, res) => {
+  try {
+    const saved = saveUpload(req.query.name, req.body);
+    res.json({ name: path.basename(saved).replace(/^\d+-/, ''), path: saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 const server = http.createServer(app);
-const wss = new ws.WebSocketServer({ server });
-// Keep hosted WebSocket connections active through the reverse proxy.
+const wss = new ws.WebSocketServer({ server, verifyClient: ({ req }) => sameSite(req) });
+// Notice dropped connections, e.g. after the computer sleeps.
 const heartbeat = setInterval(() => {
   for (const client of wss.clients) {
     if (client.isAlive === false) { client.terminate(); continue; }
@@ -170,6 +181,7 @@ wss.on('connection', (ws) => {
 });
 
 seedDefaultAgents();
-server.listen(PORT, () => {
+// Loopback only: the agents edit files and run commands on this computer.
+server.listen(PORT, '127.0.0.1', () => {
   console.log(`🏢 Virtual Office 运行在 http://localhost:${PORT}`);
 });

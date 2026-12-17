@@ -8,7 +8,7 @@ async function verify(base, idleMs = 0) {
   const response = await fetch(root, { redirect: 'manual' });
   assert.equal(response.status, 200, 'Public office must load without a website password');
   assert.match(await response.text(), /src\/app\.js/);
-  for (const asset of ['/src/app.js', '/src/hosted.js', '/src/browserState.js', '/data/models.json', '/hosted.css']) {
+  for (const asset of ['/src/app.js', '/src/hosted.js', '/src/browserState.js', '/hosted.css']) {
     const result = await fetch(new URL(asset.slice(1), root)); assert.equal(result.status, 200, asset);
     await result.arrayBuffer();
   }
@@ -34,10 +34,7 @@ async function verify(base, idleMs = 0) {
   let pings = 0;
   const events = [];
   client.on('ping', () => { pings += 1; });
-  client.on('message', raw => {
-    const event = JSON.parse(raw); events.push(event);
-    if (event.type === 'request_agent_auth') client.send(JSON.stringify({ type: 'agent_auth', requestId: event.requestId, agentId: event.agentId, code: 'NOT_CONNECTED' }));
-  });
+  client.on('message', raw => events.push(JSON.parse(raw)));
   client.on('error', () => {});
   async function until(check) {
     for (let i = 0; i < 300; i++) { if (check()) return; if (client.readyState > 1) throw new Error('Socket closed'); await delay(100); }
@@ -48,8 +45,7 @@ async function verify(base, idleMs = 0) {
     const bootstrap = events.find(e => e.type === 'office_bootstrap');
     assert.equal(bootstrap.browserOwned, true);
     assert.ok(bootstrap.agents.some(agent => agent.id === 'pm'));
-    const snapshot = experience => ({ experience, controlMode: 'auto', agents: bootstrap.agents, histories: {} });
-    client.send(JSON.stringify({ type: 'start_demo', language: 'en', snapshot: snapshot('demo') }));
+    client.send(JSON.stringify({ type: 'start_demo', language: 'en' }));
     const demoState = () => events.filter(e => e.type === 'demo_state').at(-1);
     await until(() => demoState()?.phase === 'complete' && !demoState().busy);
     assert.equal(events.filter(e => e.type === 'demo_user_message').length, 8);
@@ -59,16 +55,14 @@ async function verify(base, idleMs = 0) {
     assert.ok(events.some(e => e.type === 'agent_move'));
     assert.match(events.filter(e => e.type === 'chat_chunk').map(e => e.text).join(''), /Demo sample/);
     await until(() => events.at(-1)?.type === 'task_state' && !events.at(-1).busy);
-    client.send(JSON.stringify({ type: 'chat', agentId: 'backend-dev', message: 'Not signed in.', language: 'en', snapshot: snapshot('live') }));
-    await until(() => events.some(e => e.type === 'error' && e.message.includes('not connected')));
-    await until(() => events.filter(e => e.type === 'request_released').length === 2);
-    assert.equal(events.some(e => e.type === 'workspace_snapshot' || e.type === 'auth_status_result'), false);
+    client.send(JSON.stringify({ type: 'chat', agentId: 'backend-dev', message: 'Do real work.', language: 'en' }));
+    await until(() => events.some(e => e.type === 'error' && e.message.includes('only plays the Demo')));
     if (idleMs) {
       const before = pings; await delay(idleMs);
       assert.equal(client.readyState, WebSocket.OPEN); assert.ok(pings - before >= 2, 'Heartbeat must survive idle');
     }
   } finally { client.terminate(); }
-  console.log('PASS: password-free HTTP, uploads disabled, scripted Demo, account sign-in required, WebSocket and cross-site rejection' + (idleMs ? ', 70-second idle heartbeat' : '') + '. No paid AI request was made.');
+  console.log('PASS: password-free HTTP, uploads disabled, scripted Demo, AI chat refused, WebSocket and cross-site rejection' + (idleMs ? ', 70-second idle heartbeat' : '') + '. No paid AI request was made.');
 }
 module.exports = { verify };
 if (require.main === module) verify(process.env.OFFICE_TEST_URL || 'http://127.0.0.1:8080')

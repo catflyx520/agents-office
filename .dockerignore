@@ -7,6 +7,5 @@ artifacts
 tests
 docs
 deployment
-scripts/*
-!scripts/check-account-cli.cjs
+scripts
 *.log
