@@ -36,35 +36,18 @@ export function setupHostedOffice(office) {
   const $ = id => document.getElementById(id);
   const text = (zh, en) => getLanguage() === 'zh' ? zh : en;
   let website = false, connected = true, busy = false, demoGuide = null;
-  // Two notice boards (Demo + action, tutorial + local-version note) pinned beside the controls sign
-  // when the wall has room, otherwise a strip under the toolbar.
+  // Demo controls sit in the toolbar, right after the office sign.
   const bar = document.createElement('section');
-  bar.id = 'og-wall-board'; bar.hidden = true;
-  bar.innerHTML = `<div class="wall-board" id="og-board-mode">
-      <b class="wall-board-label">Demo</b>
-      <button id="og-demo-run" type="button" class="wall-board-primary"></button>
-      <span id="og-mode-hint" class="wall-board-note" aria-live="polite"></span></div>
-    <div class="wall-board" id="og-board-help">
-      <button id="og-help-btn" type="button" class="wall-board-secondary"></button>
-      <span id="og-local-note" class="wall-board-note"></span>
-      <div id="og-connection-label" role="status"></div></div>`;
-  const BOARDS_WIDTH = 170 + 12 + 162; // Matches the board widths and gap in hosted.css.
-  const wall = $('og-wall-left');
-  function placeBoard() {
-    if (bar.hidden) return;
-    const onWall = bar.parentElement === wall;
-    // Width the other wall items need, plus the boards and the 16px flex gap.
-    const others = wall.scrollWidth - (onWall ? bar.offsetWidth + 16 : 0);
-    // The wall row is padded 18px each side and keeps a 16px gap before the door.
-    const room = wall.parentElement.clientWidth - 36 - 16 - $('og-door').offsetWidth;
-    const fits = others + BOARDS_WIDTH + 16 <= room;
-    if (fits === onWall) return;
-    bar.classList.toggle('board-top', !fits);
-    if (fits) wall.append(bar); else $('og-toolbar').after(bar);
-  }
-  const watchWall = new ResizeObserver(placeBoard);
-  for (const id of ['og-map', 'og-board-weather', 'og-usage-boards']) watchWall.observe($(id));
-  $('og-toolbar').after(bar); bar.classList.add('board-top');
+  bar.id = 'og-demo-bar'; bar.hidden = true;
+  bar.innerHTML = `<div class="demo-bar-group">
+      <b class="demo-bar-label">Demo</b>
+      <button id="og-demo-run" type="button" class="demo-bar-primary"></button>
+      <span id="og-mode-hint" class="demo-bar-note" aria-live="polite"></span></div>
+    <div class="demo-bar-group" id="og-demo-help">
+      <button id="og-help-btn" type="button" class="demo-bar-secondary"></button>
+      <span id="og-local-note" class="demo-bar-note"></span>
+      <span id="og-connection-label" class="demo-bar-note" role="status"></span></div>`;
+  $('og-office-sign').after(bar);
   const welcomeKey = 'vo_welcome_seen_v1';
   let welcomeDemo = false;
   const welcome = document.createElement('div');
@@ -151,7 +134,6 @@ export function setupHostedOffice(office) {
     if (first) office._toggleConsole(true);
     draw();
     if (first) { let seen = null; try { seen = localStorage.getItem(welcomeKey); } catch { /* Show the card. */ } if (!seen) openWelcome(); }
-    placeBoard();
     runDemoIfReady();
   });
   office.ws.addEventListener('disconnected', () => {

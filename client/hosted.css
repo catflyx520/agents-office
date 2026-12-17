@@ -22,6 +22,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
   .hosted-office #og-map { min-height: 430px; flex: none !important; }
   .hosted-office #og-layout > div:last-child { width: 100% !important; min-width: 0; min-height: 460px; height: 68dvh; flex: none !important; border-left: 0 !important; border-top: 1px solid #cfc4ad; }
   .hosted-office #og-console { position: fixed !important; right: 0 !important; max-height: 35dvh; }
+  #og-demo-help { padding-left: 0; border-left: 0; }
 }
 /* Ink-wash 3D scene (src/ink3d.js). app.js adds .ink to #og-map once the scene has started; without it the
    classic scene shows. --og-console-height is how much of the map the log console covers. */
@@ -44,8 +45,7 @@ button.ink-name:focus-visible { outline: 3px solid #b5362a; outline-offset: 3px;
 #og-map.ink #og-wall { top: auto !important; bottom: var(--og-console-height, 0px); height: auto !important; background: none !important; pointer-events: none; z-index: 20 !important; }
 #og-map.ink #og-wall-row { position: static !important; align-items: flex-end !important; padding: 0 12px 10px !important; }
 #og-map.ink #og-wall-left { align-items: flex-end !important; transform: scale(.8); transform-origin: bottom left; pointer-events: auto; }
-#og-map.ink #og-board-weather, #og-map.ink #og-board-office, #og-map.ink #og-controls, #og-map.ink #og-wall-left .wall-board { background: rgba(246,240,226,.95) !important; border: 1.5px solid #2b2826 !important; border-radius: 3px !important; box-shadow: none !important; }
-#og-map.ink #og-wall-left .wall-board::before { display: none; }
+#og-map.ink #og-board-weather, #og-map.ink #og-board-office, #og-map.ink #og-controls { background: rgba(246,240,226,.95) !important; border: 1.5px solid #2b2826 !important; border-radius: 3px !important; box-shadow: none !important; }
 #og-welcome { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(36, 28, 20, .55); }
 .welcome-card { width: min(480px, 100%); background: #f6f0e2; color: #2b2826; border: 1.5px solid #2b2826; border-radius:2px; padding: 24px; font-family: 'Noto Serif SC',serif; }
 .welcome-card h2 { margin: 0 0 8px; font-size: 24px; }
@@ -55,22 +55,17 @@ button.ink-name:focus-visible { outline: 3px solid #b5362a; outline-offset: 3px;
 .welcome-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .welcome-actions button { cursor: pointer; border: 1.5px solid #2b2826; border-radius:2px; padding: 10px 18px; font-weight: 600; color: #2b2826; background: #fbf7ec; }
 #og-welcome-demo { color: #fbf7ec; background: #b5362a; }
-#og-wall-board { flex: none; display: flex; align-items: center; gap: 12px; font-family: 'Noto Serif SC',serif; color: #2b2826; }
-.wall-board { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px 10px 8px; background: #f6f0e2; border: 1.5px solid #2b2826; border-radius:2px; }
-.wall-board::before { content: ''; position: absolute; top: -6px; left: 50%; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: #b5362a; border: 1.5px solid #2b2826; }
 #og-board-mode { width: 170px; }
 #og-board-help { width: 162px; }
 #og-board-help::before { background: #3f6f8f; }
-#og-wall-board .wall-board-primary { cursor: pointer; text-align: center; border: 1.5px solid #2b2826; border-radius:2px; padding: 6px 8px; color: #fbf7ec; background: #b5362a; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#og-wall-board .wall-board-primary:not(:disabled):hover { background: #9c2d22; }
 #og-demo-run:disabled { opacity: .7; cursor: wait; }
-#og-wall-board .wall-board-secondary { cursor: pointer; border: 1.5px solid #2b2826; border-radius:2px; padding: 5px 8px; color: #2b2826; background: #fbf7ec; font-size: 12.5px; font-weight: 700; }
-#og-wall-board .wall-board-secondary:hover { background: #e9dfc9; }
-.wall-board-note { font-size: 11px; font-weight: 600; color: #6f6a62; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wall-board-label { margin-top: 2px; font-size: 10.5px; font-weight: 700; color: #6f6a62; text-transform: uppercase; letter-spacing: .04em; }
-#og-connection-label { display: flex; flex-direction: column; gap: 3px; }
-#og-wall-board.board-top { gap: 10px 18px; flex-wrap: wrap; padding: 8px 18px; background: #f6f0e2; border-bottom: 1px solid #cfc4ad; z-index: 29; }
-#og-wall-board.board-top .wall-board { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: auto; padding: 0; background: none; border: 0; box-shadow: none; }
-#og-wall-board.board-top .wall-board::before { display: none; }
-#og-wall-board.board-top #og-board-help { padding-left: 18px; border-left: 1px dashed #cfc4ad; border-radius: 0; }
-#og-wall-board.board-top #og-connection-label { flex-direction: row; gap: 12px; }
+#og-demo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: #2b2826; }
+.demo-bar-group { display: flex; align-items: center; gap: 8px; }
+#og-demo-help { padding-left: 14px; border-left: 1px dashed #cfc4ad; }
+.demo-bar-primary { cursor: pointer; border: 1.5px solid #2b2826; border-radius: 2px; padding: 8px 14px; color: #fbf7ec; background: #b5362a; font-size: 13px; font-weight: 700; }
+.demo-bar-primary:not(:disabled):hover { background: #9c2d22; }
+.demo-bar-secondary { cursor: pointer; border: 1.5px solid #2b2826; border-radius: 2px; padding: 7px 12px; color: #2b2826; background: #fbf7ec; font-size: 13px; font-weight: 600; }
+.demo-bar-secondary:hover { background: #e9dfc9; }
+.demo-bar-note { font-size: 11.5px; font-weight: 600; color: #6f6a62; white-space: nowrap; }
+.demo-bar-note:empty { display: none; }
+.demo-bar-label { font-size: 10.5px; font-weight: 700; color: #6f6a62; text-transform: uppercase; letter-spacing: .04em; }
